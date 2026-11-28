@@ -519,6 +519,13 @@ dialog::backdrop { background: #13192a95; overflow: hidden; overscroll-behavior:
 
 @container (inline-size < 36rem) {
   .dashboard, .account-grid, .control-grid { grid-template-columns: minmax(0, 1fr); }
+  .archive-table :is(th, td):last-child {
+    position: sticky;
+    inset-inline-end: 0;
+    background: var(--surface);
+    box-shadow: -1px 0 var(--stroke);
+  }
+  .archive-table th:last-child { background: var(--surface-soft); }
 }
 
 @media (max-width: 58rem) {

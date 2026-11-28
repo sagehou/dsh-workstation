@@ -587,7 +587,14 @@ async function control(req, res) {
       result = { state, humanHold }
       break
     case '/grant': result = await grant(args.peer, args.ttl); break
-    case '/takeover': result = await handover('TAKEOVER'); break
+    case '/takeover':
+      if (publicMode && state === 'HUMAN') {
+        humanHold = true
+        result = { state, humanHold }
+      } else {
+        result = await handover('TAKEOVER')
+      }
+      break
     default: throw new Denied('NOT_FOUND', 404)
   }
   respond(res, 200, result)

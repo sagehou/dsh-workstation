@@ -58,6 +58,54 @@ export function recordings(directory, isHuman) {
     })
   }
 
+  async function attachTarget(context, target, source, topLevel) {
+    const session = await context.newCDPSession(target)
+    const contexts = new Set()
+    session.on('Runtime.executionContextCreated', ({ context }) => {
+      if (context.name === world) contexts.add(context.id)
+    })
+    session.on('Runtime.executionContextDestroyed', ({ executionContextId }) => contexts.delete(executionContextId))
+    session.on('Runtime.executionContextsCleared', () => contexts.clear())
+    session.on('Runtime.bindingCalled', ({ name, payload, executionContextId }) => {
+      if (!current || !isHuman() || name !== binding || !contexts.has(executionContextId) || payload.length > 1400) return
+      let data
+      try { data = JSON.parse(payload) } catch { return }
+      const origin = webOrigin(data?.origin)
+      if (!origin || !events.has(data.event) || typeof data.selector !== 'string' || data.selector.length > 420) return
+      const selector = /^(?:[a-z][a-z0-9-]{0,31}:nth-child\(\d{1,7}\)(?: > |$)){0,8}$/.test(data.selector) ? data.selector : ''
+      record({ source: 'human', event: data.event, origin, selector, key: keys.has(data.key) ? data.key : undefined })
+    })
+    let mainFrame
+    if (topLevel) {
+      function navigation(rawURL) {
+        if (!current || !isHuman()) return
+        const origin = webOrigin(rawURL)
+        if (origin) record({ source: 'human', event: 'navigation', origin })
+      }
+      session.on('Page.frameNavigated', ({ frame }) => {
+        if (frame.parentId) return
+        mainFrame = frame.id
+        navigation(frame.url)
+      })
+      session.on('Page.navigatedWithinDocument', ({ frameId, url }) => {
+        if (frameId === mainFrame) navigation(url)
+      })
+    }
+    try {
+      await session.send('Runtime.enable')
+      if (topLevel) {
+        await session.send('Page.enable')
+        mainFrame = (await session.send('Page.getFrameTree')).frameTree.frame.id
+      }
+      await session.send('Runtime.addBinding', { name: binding, executionContextName: world })
+      await session.send('Page.addScriptToEvaluateOnNewDocument', { source, worldName: world, runImmediately: true })
+    } catch (error) {
+      await session.detach().catch(() => {})
+      throw error
+    }
+    return session
+  }
+
   return {
     status,
     start: () => serial(async () => {
@@ -104,46 +152,25 @@ export function recordings(directory, isHuman) {
     }),
     record,
     async attach(page, source) {
-      const session = await page.context().newCDPSession(page)
-      const contexts = new Set()
-      session.on('Runtime.executionContextCreated', ({ context }) => {
-        if (context.name === world) contexts.add(context.id)
-      })
-      session.on('Runtime.executionContextDestroyed', ({ executionContextId }) => contexts.delete(executionContextId))
-      session.on('Runtime.executionContextsCleared', () => contexts.clear())
-      session.on('Runtime.bindingCalled', ({ name, payload, executionContextId }) => {
-        if (!current || !isHuman() || name !== binding || !contexts.has(executionContextId) || payload.length > 1400) return
-        let data
-        try { data = JSON.parse(payload) } catch { return }
-        const origin = webOrigin(data?.origin)
-        if (!origin || !events.has(data.event) || typeof data.selector !== 'string' || data.selector.length > 420) return
-        const selector = /^(?:[a-z][a-z0-9-]{0,31}:nth-child\(\d{1,7}\)(?: > |$)){0,8}$/.test(data.selector) ? data.selector : ''
-        record({ source: 'human', event: data.event, origin, selector, key: keys.has(data.key) ? data.key : undefined })
-      })
-      let mainFrame
-      function navigation(rawURL) {
-        if (!current || !isHuman()) return
-        const origin = webOrigin(rawURL)
-        if (origin) record({ source: 'human', event: 'navigation', origin })
+      const context = page.context()
+      const frames = new WeakMap()
+      function attachFrame(frame) {
+        if (frame === page.mainFrame()) return
+        // Chromium can change process while Playwright keeps the same Frame.
+        const previous = frames.get(frame)
+        const pending = (async () => {
+          const session = await previous
+          await session?.detach().catch(() => {})
+          if (frames.get(frame) !== pending || frame.isDetached() || page.isClosed()) return
+          // In-process frames already receive the script from their parent target.
+          return await attachTarget(context, frame, source, false).catch(() => undefined)
+        })()
+        frames.set(frame, pending)
+        return pending
       }
-      session.on('Page.frameNavigated', ({ frame }) => {
-        if (frame.parentId) return
-        mainFrame = frame.id
-        navigation(frame.url)
-      })
-      session.on('Page.navigatedWithinDocument', ({ frameId, url }) => {
-        if (frameId === mainFrame) navigation(url)
-      })
-      try {
-        await session.send('Runtime.enable')
-        await session.send('Page.enable')
-        mainFrame = (await session.send('Page.getFrameTree')).frameTree.frame.id
-        await session.send('Runtime.addBinding', { name: binding, executionContextName: world })
-        await session.send('Page.addScriptToEvaluateOnNewDocument', { source, worldName: world, runImmediately: true })
-      } catch (error) {
-        await session.detach().catch(() => {})
-        throw error
-      }
+      await attachTarget(context, page, source, true)
+      page.on('framenavigated', attachFrame)
+      await Promise.all(page.frames().map(attachFrame))
     },
   }
 }

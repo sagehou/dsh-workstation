@@ -164,7 +164,7 @@ When MCP is enabled, the Agent gets its generation with `mcp__browser__lease_sta
 
 The right sidebar opens automatically when the foreground DSH conversation takes control. The gradient and title identify the occupying conversation while it holds the lease. Collapsing the docked sidebar preserves its iframe. Hiding a floating pane closes its tab in DSH. The standalone desktop remains available from `/mgmt/browser`. [Sidebar #5](https://github.com/sagehou/dsh-workstation/issues/5) · [Upstream sidebar evidence](../../docs/roadmap/M0-evidence.md)
 
-A recording merges operator clicks, input events and navigations with Agent browser tool outcomes. Human steps include structural selectors and site origins. Field contents, printable keys, page text and URL paths are omitted. Completed JSONL files live on `provider-state` and each recording is limited to 5 MiB.
+A recording merges operator clicks, input events and top-level navigations with Agent browser tool outcomes. Nested and cross-site frames capture operator steps through their Chromium targets. Human steps include structural selectors and site origins. Field contents, printable keys, page text and URL paths are omitted. Completed JSONL files live on `provider-state` and each recording is limited to 5 MiB.
 
 For a lost connection or tab, create a new DSH session and grant it a lease. To keep the conversation, restart Runtime, resume the conversation, and grant a new tab in the same Chromium profile.
 

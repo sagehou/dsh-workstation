@@ -200,6 +200,8 @@ try {
     await page.setViewportSize({ width: 390, height: 844 })
     assert.equal(await page.locator('nav [aria-current="page"]').innerText(), '备份')
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'backup page overflows on mobile')
+    const restoreLink = archive.getByRole('link', { name: '恢复 ' + id, exact: true })
+    assert.ok(await restoreLink.evaluate(link => link.getBoundingClientRect().right <= innerWidth), 'archive actions scroll out of the viewport')
     await page.setViewportSize(wideViewport)
     await page.getByRole('link', { name: '浏览器', exact: true }).click()
     await page.getByRole('heading', { name: '浏览器控制', exact: true }).waitFor()
@@ -280,17 +282,18 @@ try {
     await workspace.waitFor({ state: 'hidden' })
     sidebarStep = 'open a conversation and acquire the browser'
     await until('browser control available', async () => (await browserState()).state === 'HUMAN')
-    const composer = page.locator('[data-composer-input][contenteditable="true"]:visible').first()
-    await composer.fill('compose-ci ' + JSON.stringify({ label: 'sidebar', operation: 'lease_status', args: {} }))
-    const sendButton = page.getByRole('button', { name: 'Send', exact: true })
-    if (await sendButton.isVisible()) await sendButton.click()
-    else await composer.press('Enter')
-    const owner = await until('Agent lease from the foreground conversation', async () => {
-      const status = await browserState()
-      return status.state === 'AGENT' && status.owner
-    })
+    const { sessionId } = await rpc('session/create', { cwd: '/workspace/' + phase })
+    const initialTitle = 'Browser session · ' + phase
+    await rpc('session/prompt', { sessionId, requestId: randomUUID(), mode: 'queue',
+      content: [{ type: 'text', text: 'Prepare the browser sidebar fixture.' }] })
+    await rpc('session/rename', { sessionId, title: initialTitle })
+    await page.getByText(initialTitle, { exact: true }).click()
+    await page.locator('[data-composer-input][contenteditable="true"]:visible').first().waitFor()
+    assert.match(await send(sessionId, 'sidebar', 'lease_status'), /^[a-f0-9-]{36}:\d+$/)
+    const owner = (await browserState()).owner
+    assert.equal(owner?.sessionId, sessionId)
     const title = 'Chromium fixture · ' + phase
-    await rpc('session/rename', { sessionId: owner.sessionId, title })
+    await rpc('session/rename', { sessionId, title })
     sidebarStep = 'auto-open and display the DSH conversation title'
     const pane = page.locator('[data-workstation-pane][data-agent="true"]')
     await pane.getByText(title, { exact: true }).waitFor({ timeout: 9000 })
@@ -339,6 +342,7 @@ try {
 
     const control = await context.newPage()
     async function action(name, session) {
+      sidebarStep = name
       const id = session && await until('live peer for ' + session, async () =>
         (await browserState()).peers?.find(peer => peer.label === session)?.id)
       await control.goto(root + '/mgmt/browser')

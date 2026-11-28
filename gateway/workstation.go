@@ -256,7 +256,7 @@ func (g *gateway) provider(ctx context.Context, method, route string, body io.Re
 		return errors.New("provider rejected request")
 	}
 	if result != nil {
-		return json.NewDecoder(io.LimitReader(response.Body, 16<<10)).Decode(result)
+		return json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(result)
 	}
 	return nil
 }
@@ -299,7 +299,7 @@ func (g *gateway) controlAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, _ := json.Marshal(args)
-	location := "/_auth/control"
+	location := "/mgmt/browser"
 	if err := g.provider(r.Context(), "POST", "/"+action, strings.NewReader(string(body)), nil); err != nil {
 		location += "?failed=1"
 		g.failure(r, "browser_"+strings.ReplaceAll(action, "/", "_")+"_denied")

@@ -155,7 +155,7 @@ MCP 启用时，Agent 先用 `mcp__browser__lease_status` 获取代次，再调�
 
 前台 DSH 会话取得控制权时，右侧栏会自动打开浏览器。渐变边框和会话标题标明当前占用者。折叠停靠的侧栏会保留 iframe。隐藏浮动面板时，DSH 会关闭该页签。`/mgmt/browser` 仍可打开独立桌面。[侧栏 #5](https://github.com/sagehou/dsh-workstation/issues/5) · [上游侧栏验收](../../docs/roadmap/M0-evidence.zh-CN.md)
 
-「录制步骤」将操作者点击、输入事件和导航与 Agent 工具结果写入同一份时间线。录制保留结构选择器和站点来源，省略输入内容、可打印按键、页面文本和 URL 路径。停止后可在 `/mgmt/browser` 下载 JSONL。每份录制最多 5 MiB，保存在 `provider-state` 卷。
+「录制步骤」将操作者点击、输入事件和顶层导航与 Agent 工具结果写入同一份时间线。内嵌框架与跨站框架中的操作也会录制。录制保留结构选择器和站点来源，省略输入内容、可打印按键、页面文本和 URL 路径。停止后可在 `/mgmt/browser` 下载 JSONL。每份录制最多 5 MiB，保存在 `provider-state` 卷。
 
 连接或标签页丢失时，新建 DSH 会话并重新授权。要继续原来的对话，重启 Runtime、恢复对话，再给新连接授权。新标签页使用同一份 Chromium 配置。
 
