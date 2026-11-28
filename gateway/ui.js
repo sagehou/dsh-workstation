@@ -69,13 +69,23 @@ if (upgrade) {
           const row = document.createElement('li')
           const label = document.createElement('code')
           label.textContent = installed
-          row.append(label)
+          const entry = document.createElement('span')
+          entry.className = 'version-entry'
+          entry.append(label)
+          row.append(entry)
           if (installed === runtime.active || installed === runtime.previous) {
             const state = document.createElement('span')
             const current = installed === runtime.active
             state.className = current ? 'status success' : 'status muted'
             state.textContent = current ? '使用中' : '上一个版本'
-            row.append(state)
+            entry.append(state)
+          }
+          if (installed !== runtime.active) {
+            const action = document.createElement('a')
+            action.className = 'text-action'
+            action.href = '/mgmt/upgrade?version=' + encodeURIComponent(installed)
+            action.textContent = '切换'
+            row.append(action)
           }
           list.append(row)
         }
@@ -91,8 +101,50 @@ if (upgrade) {
   poll()
 }
 
-for (const form of document.querySelectorAll('[data-upgrade-form]')) {
+for (const form of document.querySelectorAll('[data-upgrade-form], [data-submit-once]')) {
+  const picker = form.querySelector('[data-version-picker]')
+  if (picker) {
+    picker.hidden = false
+    const select = picker.querySelector('select')
+    const version = form.elements.version
+    select.addEventListener('change', () => { if (select.value) version.value = select.value })
+    version.addEventListener('input', () => { select.value = version.value })
+  }
   const submit = form.querySelector('[type=submit]')
   form.addEventListener('submit', () => { submit.disabled = true })
   window.addEventListener('pageshow', () => { submit.disabled = false })
+}
+
+const restore = document.querySelector('[data-restore]')
+if (restore) {
+  const message = restore.querySelector('[data-restore-message]')
+  const progress = restore.querySelector('[data-restore-progress]')
+  const id = restore.querySelector('[data-restore-id]')
+  const safety = restore.querySelector('[data-restore-safety]')
+  const safetyRow = restore.querySelector('[data-restore-safety-row]')
+  async function pollRestore() {
+    try {
+      if (!document.hidden) {
+        const response = await fetch('/mgmt/restore-status', { signal: AbortSignal.timeout(5000) })
+        if (response.status === 401) {
+          if (!restore.hidden) message.textContent = '会话已过期，请刷新页面。'
+          return
+        }
+        if (response.ok) {
+          const data = await response.json()
+          restore.hidden = false
+          restore.dataset.result = data.status.result
+          progress.hidden = data.status.result !== 'running'
+          if (message.textContent !== data.message) message.textContent = data.message
+          id.textContent = data.status.id
+          safety.textContent = data.status.safety
+          safetyRow.hidden = !data.status.safety
+        }
+      }
+    } catch {
+      // Keep the last phase visible across transient network failures.
+    }
+    setTimeout(pollRestore, 3000)
+  }
+  void pollRestore()
 }

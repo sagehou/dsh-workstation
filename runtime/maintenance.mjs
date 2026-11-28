@@ -107,15 +107,19 @@ const server = createServer(async (req, res) => {
   let parsed = {}
   try { parsed = body === '' ? {} : JSON.parse(body) } catch { return respond(res, 400, { error: 'BAD_JSON' }) }
   const action = String(parsed?.action ?? '')
-  if (action === 'upgrade') {
+  if (action === 'upgrade' || action === 'restore') {
     const version = parsed.args?.version
-    if (typeof version !== 'string' || version.length > 96 || !VERSION.test(version)) {
+    if (action === 'upgrade' && (typeof version !== 'string' || version.length > 96 || !VERSION.test(version))) {
       return respond(res, 400, { error: 'INVALID_VERSION' })
+    }
+    const id = parsed.args?.id
+    if (action === 'restore' && (typeof id !== 'string' || !BACKUP_ID.test(id))) {
+      return respond(res, 400, { error: 'INVALID_BACKUP' })
     }
     if (!managed || stopping) return respond(res, 503, { error: 'UPGRADE_UNAVAILABLE' })
     if (backups) return respond(res, 409, { error: 'UPGRADE_BUSY' })
     try {
-      const refused = managed.queue(version)
+      const refused = action === 'restore' ? managed.queueRestore(id) : managed.queue(version)
       if (refused) return respond(res, refused === 'UPGRADE_UNAVAILABLE' ? 503 : 409, { error: refused })
       return respond(res, 202, { action, ok: true })
     } catch {

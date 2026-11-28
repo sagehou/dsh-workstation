@@ -281,7 +281,7 @@ if (invokedDirectly) {
         format: 1,
         backup: options.backup,
         createdAt: new Date().toISOString(),
-        archive: options.archive,
+        archive: options['archive-path'] ?? options.archive,
         archiveSha256: await streamDigest(options.archive),
         archiveSize: statSync(options.archive).size,
         runtime: {
@@ -306,6 +306,7 @@ if (invokedDirectly) {
       const manifest = JSON.parse(readFileSync(options.manifest, 'utf8'))
       const digest = await streamDigest(options.archive)
       const problems = []
+      if (options.backup && options.backup !== manifest.backup) problems.push('backup ID does not match the manifest')
       if (manifest.format !== 1) problems.push(`unsupported manifest format ${manifest.format}`)
       if (digest !== manifest.archiveSha256) problems.push('archive checksum does not match the manifest')
       if (statSync(options.archive).size !== manifest.archiveSize) problems.push('archive size does not match the manifest')

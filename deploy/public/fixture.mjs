@@ -13,6 +13,7 @@ https({ key: readFileSync('/fixture/key.pem'), cert: readFileSync('/fixture/cert
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<title>${name}</title>
 <p>${name}</p>
 <p id=w>CI_HOLD mousedown=0 mouseup=0</p>
+<label>Recording fixture <input id="recording-fixture" autofocus></label>
 <script>
   const counts = { mousedown: 0, mouseup: 0 }
   const render = () => {
@@ -22,6 +23,7 @@ https({ key: readFileSync('/fixture/key.pem'), cert: readFileSync('/fixture/cert
   for (const type of ['mousedown', 'mouseup']) {
     window.addEventListener(type, () => { counts[type]++; render() }, true)
   }
+  window.addEventListener('click', () => document.getElementById('recording-fixture').focus())
 </script>`)
 }).listen(443, '0.0.0.0')
 
@@ -71,7 +73,7 @@ createServer(async (req, res) => {
           ? 'CI_RESULT_' + label + '=HOLD:' + hold[1] + ':' + hold[2]
           : 'CI_RESULT_' + label + '=NO_WITNESS')
       }
-      const value = content.match(/\b(?:[a-f0-9-]{36}:\d+|WTAB_(?:ALPHA|BETA)|OK|NO_LEASE|NOT_OWNER|STALE_GENERATION|TAB_UNAVAILABLE|HANDOVER|BUSY|DISCONNECTED|EXPIRED|ORIGIN_NOT_ALLOWED|ACTION_UNCERTAIN)\b/g)?.at(-1)
+      const value = content.match(/\b(?:[a-f0-9-]{36}:\d+|WTAB_(?:ALPHA|BETA)|OK|NO_LEASE|HUMAN_CONTROL|NOT_OWNER|STALE_GENERATION|TAB_UNAVAILABLE|HANDOVER|BUSY|DISCONNECTED|EXPIRED|ORIGIN_NOT_ALLOWED|ACTION_UNCERTAIN)\b/g)?.at(-1)
       return reply(res, data.model, null, 'CI_RESULT_' + label + '=' + (value ?? (result.is_error ? 'TOOL_ERROR' : 'UNKNOWN')))
     }
     const name = 'mcp__browser__' + operation

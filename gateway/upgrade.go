@@ -10,11 +10,16 @@ import (
 const upgradePath = "/mgmt/upgrade"
 
 func (g *gateway) upgrade(w http.ResponseWriter, r *http.Request, s session) {
+	p := page{View: "upgrade", Title: "升级 DSH"}
+	destination := upgradePath
+	if requested := r.URL.Query().Get("version"); len(requested) <= 96 && runtimeVersion.MatchString(requested) {
+		p.TargetVersion = requested
+		destination += "?version=" + requested
+	}
 	if !stepped(s) {
-		http.Redirect(w, r, nextURL("/_auth/stepup", upgradePath), http.StatusSeeOther)
+		http.Redirect(w, r, nextURL("/_auth/stepup", destination), http.StatusSeeOther)
 		return
 	}
-	p := page{View: "upgrade", Title: "升级 DSH"}
 	if r.Method == http.MethodPost {
 		p.TargetVersion = strings.TrimSpace(r.PostForm.Get("version"))
 		if len(p.TargetVersion) > 96 || !runtimeVersion.MatchString(p.TargetVersion) {

@@ -108,7 +108,7 @@ docker compose --env-file .env.public build
 ### 3. 创建管理员
 
 ```bash
-docker compose --env-file .env.public run --rm --no-deps gateway-admin bootstrap admin
+docker compose --env-file .env.public run --rm --no-deps gateway-admin bootstrap
 ```
 
 1. 设置密码。
@@ -135,25 +135,27 @@ install -m 0644 "${WORKSTATION_STATE:-.workstation}/edge/routes.yml" "$traefik_d
 ### 5. 登录
 
 1. 打开 `https://<域名>/`。
-2. 使用 `admin`、密码和新的 TOTP 验证码登录。绑定时的验证码已使用。
+2. 输入管理员密码，再在下一页输入新的 TOTP 验证码。绑定时的验证码已使用。
 3. 在 DSH 的 **Settings → Models** 填入 DeepSeek API Key。
 4. 如需使用独立的 Passkey 登录，在 `/mgmt/account` 添加 Passkey。
 
 ## 使用浏览器
 
-完整版提供独立浏览器页面。Agent MCP 默认关闭，设置 `WORKSTATION_BROWSER_MCP=1` 开启。开启后 Agent 默认拥有浏览器，可访问任意 HTTPS 源，这是 [ADR-0006](../../docs/adr/0006-agent-first-browser-and-default-open-origins.md) 中已接受的基线。Agent 可访问 Chromium 容器能访问的一切，这在单操作员部署中是被接受的。
+完整版默认启用 Agent MCP。设置 `WORKSTATION_BROWSER_MCP=0` 可仅由操作者使用共享桌面。单操作员部署下，Agent 可以获取空闲浏览器的控制权，并访问 HTTPS 来源。[ADR-0006](../../docs/adr/0006-agent-first-browser-and-default-open-origins.md)
 
 
 | 要做什么 | 在哪里操作 |
 | --- | --- |
 | 打开共享 Chromium | 在 DSH 会话的右侧栏选「浏览器」，也可以通过 `/_auth/browser` 打开独立桌面。两处沿用工作台登录。 |
 | 让 Agent 使用标签页 | Agent 可以通过 `lease_status` 取得空闲租约，也可以在 `/mgmt/browser` 手动授予最长 120 秒的租约。`browser-gate` 确认已按住的输入释放后，才会移交控制权。 |
-| 接管浏览器 | 选择 **接管浏览器**。Provider 停止接收新调用，等待当前操作结束后交还控制。 |
+| 接管或交还控制权 | 在侧栏或控制页选择「接管浏览器」。Provider 等当前操作结束后把控制权留给操作者。选择「交还给 Agent」恢复自动租约，或手动授予指定会话。 |
 | 指定 Agent 可用的网站 | `BROWSER_TOOL_ORIGINS` 是可选项。在 `.env.public` 中留空即允许所有 HTTPS 源；填入逗号分隔的 HTTPS 源（例如 `https://www.example.org,https://docs.example.com`）则只允许这些源。改动后需重建 Gateway。 |
 
 MCP 启用时，Agent 先用 `mcp__browser__lease_status` 获取代次，再调用 `navigate`、`read` 或 `click`。配置了来源清单时它约束工具调用和返回的页面文本；留空则不约束。Chromium 仍会执行正常的证书校验，自签名证书的源会加载失败——要端到端确认工具链路，请使用 `https://example.com` 这类公信证书源。[候选版租约行为](../../docs/adr/0006-agent-first-browser-and-default-open-origins.md)
 
-右侧栏入口需要 Runtime 提供浏览器 Bundle 的客户端，并在 Gateway 启用浏览器。折叠停靠的侧栏会保留 iframe。隐藏浮动面板时，DSH 会关闭该页签。`/mgmt/browser` 仍可打开独立桌面。[侧栏 #5](https://github.com/sagehou/dsh-workstation/issues/5) · [上游侧栏验收](../../docs/roadmap/M0-evidence.zh-CN.md)
+前台 DSH 会话取得控制权时，右侧栏会自动打开浏览器。渐变边框和会话标题标明当前占用者。折叠停靠的侧栏会保留 iframe。隐藏浮动面板时，DSH 会关闭该页签。`/mgmt/browser` 仍可打开独立桌面。[侧栏 #5](https://github.com/sagehou/dsh-workstation/issues/5) · [上游侧栏验收](../../docs/roadmap/M0-evidence.zh-CN.md)
+
+「录制步骤」将操作者点击、输入事件和导航与 Agent 工具结果写入同一份时间线。录制保留结构选择器和站点来源，省略输入内容、可打印按键、页面文本和 URL 路径。停止后可在 `/mgmt/browser` 下载 JSONL。每份录制最多 5 MiB，保存在 `provider-state` 卷。
 
 连接或标签页丢失时，新建 DSH 会话并重新授权。要继续原来的对话，重启 Runtime、恢复对话，再给新连接授权。新标签页使用同一份 Chromium 配置。
 
@@ -178,11 +180,13 @@ docker compose --env-file .env.public exec -T gateway node --input-type=module -
 
 ## 维护
 
-打开 `/mgmt` 查看 Runtime 状态与版本、创建或校验 DSH_HOME 备份、管理账户和交接浏览器。创建备份和校验要求五分钟内验证过身份。通过 CLI 升级、手动回滚、恢复及迁移前的备份，请在停服后执行。[Runtime 维护](../README.zh-CN.md#升级与回滚)
+打开 `/mgmt` 查看 Runtime 状态与版本、创建或校验 DSH_HOME 备份、管理账户和交接浏览器。创建、校验和恢复归档要求五分钟内验证过 TOTP。管理页支持在线创建备份。迁移前需要一致性快照时请先停服，CLI 升级、回滚和恢复也在停服后执行。[Runtime 维护](../README.zh-CN.md#升级与回滚)
 
 ### DSH 升级与恢复
 
-两个镜像均支持 Web 升级时，在 `/mgmt` 选择「升级 DSH」，输入确切的 npm 版本，并按提示验证 TOTP。概览会显示升级阶段、兼容性阻断原因、活动版本和匹配备份 ID。升级期间 DSH Web 暂停服务。Runtime 在副本上检查候选版本，创建备份，切换后启动 DSH 并校验 Profile。若候选版本切换后启动失败，Runtime 会恢复匹配备份并重启原版本。[Web 升级 #48](https://github.com/sagehou/dsh-workstation/issues/48)
+在 `/mgmt` 选择「升级 DSH」，从 npm 已发布版本中选取或直接输入确切版本号。对已安装版本选择「切换」，执行同一升级流程。按提示验证 TOTP。概览会显示升级阶段、兼容性阻断原因、活动版本和匹配备份 ID。升级期间 DSH Web 暂停服务。Runtime 在副本上检查候选版本，创建备份，切换后启动 DSH 并校验 Profile。若候选版本切换后启动失败，Runtime 会恢复匹配备份并重启原版本。[Web 升级 #48](https://github.com/sagehou/dsh-workstation/issues/48)
+
+在「备份」页对目标归档选择「恢复」，输入备份 ID 确认。Runtime 会先校验归档。归档对应的确切 DSH 版本需要已安装。Runtime 会暂停 DSH Web、创建安全快照、恢复数据并检查启动。启动失败时，Runtime 恢复安全快照并重启原版本。备份页显示恢复阶段和安全快照 ID。[Web 恢复 #55](https://github.com/sagehou/dsh-workstation/issues/55)
 
 通过 CLI 升级时，停止 Runtime 并保持 Gateway 运行。沿用部署时的 Compose 文件和 `--env-file .env.public`，执行 `docker compose --env-file .env.public run --rm --no-deps maintenance upgrade <版本>`。切换后启动 Runtime，确认 DSH Web 可用。再次停服执行 `maintenance verify` 后重启 Runtime。[升级进度 #39](https://github.com/sagehou/dsh-workstation/issues/39)
 
@@ -190,7 +194,7 @@ docker compose --env-file .env.public exec -T gateway node --input-type=module -
 
 ### 工作区与 Skills
 
-DSH_HOME 归档包含设置、凭据、会话、Profile 插件及其锁文件、`$DSH_HOME/skills` 和 `$DSH_HOME/.agents/skills` 中的共享 Skills。单独备份 `/workspace`，保留项目文件和项目 Skills。若链接的插件或 Skills 指向卷外路径，单独挂载或备份链接目标。
+DSH_HOME 归档包含设置、凭据、会话、Profile 插件及其锁文件、`$DSH_HOME/skills` 和 `$DSH_HOME/.agents/skills` 中的共享 Skills。恢复保留已安装的 DSH 版本和 pnpm Store。浏览器配置、录制与 Gateway 账户数据在各自的卷中备份。单独备份 `/workspace`，保留项目文件和项目 Skills。若链接的插件或 Skills 指向卷外路径，单独挂载或备份链接目标。
 
 替换旧 Runtime 容器前，执行 `docker compose --env-file .env.public cp runtime:/home/node/.agents/. ./agents-export` 导出旧容器中的共享配置与 Skills。用新 Runtime 将导出文件复制到持久卷的 `/dsh-home/.agents`，保留已有文件。
 
@@ -220,7 +224,7 @@ Provider 会尝试自动重连。如果 Chromium 已就绪而控制页仍显示 
 
 - HTTP 请求和新的 WebSocket 握手会刷新空闲计时。已建立的 DSH 和 Selkies WebSocket 每两秒检查会话，过期或被撤销后关闭。
 - 在 `/mgmt/account` 撤销单个或所有会话。超过五分钟后，修改敏感设置前需验证新的 TOTP。
-- 在宿主机停用或启用账号时，把管理员命令中的 `bootstrap admin` 替换为 `disable` 或 `enable`。两者都会使当前会话失效。
+- 在宿主机停用或启用账号时，把管理员命令中的 `bootstrap` 替换为 `disable` 或 `enable`。两者都会使当前会话失效。
 
 ### DSH 版本
 

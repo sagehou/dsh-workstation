@@ -116,7 +116,7 @@ bootstrap for an existing administrator. [Existing deployment migration](#migrat
 ### 3. Create the administrator
 
 ```bash
-docker compose --env-file .env.public run --rm --no-deps gateway-admin bootstrap admin
+docker compose --env-file .env.public run --rm --no-deps gateway-admin bootstrap
 ```
 
 1. Set the password.
@@ -143,25 +143,28 @@ install -m 0644 "${WORKSTATION_STATE:-.workstation}/edge/routes.yml" "$traefik_d
 ### 5. Sign in
 
 1. Open `https://<domain>/`.
-2. Sign in as `admin` with the password and a fresh TOTP code. The enrollment code has already been used.
+2. Enter the administrator password, then a fresh TOTP code on the next screen. The enrollment code has already been used.
 3. Set the DeepSeek API key in DSH **Settings → Models**.
 4. To use the separate Passkey login, add a Passkey at `/mgmt/account`.
 
 ## Use the browser
 
-Full deployment serves the standalone browser/control page. Agent MCP is disabled by default; set `WORKSTATION_BROWSER_MCP=1` to enable it. The Agent then owns the browser by default and may reach any HTTPS origin, which is the accepted baseline in [ADR-0006](../../docs/adr/0006-agent-first-browser-and-default-open-origins.md). The Agent can reach anything the Chromium container can reach; that is accepted for a single-operator deployment.
+The full deployment enables Agent MCP by default. Set `WORKSTATION_BROWSER_MCP=0` to use the shared desktop without Agent control. An Agent may acquire an available browser and reach HTTPS origins under the single-operator deployment model. [ADR-0006](../../docs/adr/0006-agent-first-browser-and-default-open-origins.md)
 
 
 | To | Open or choose |
 | --- | --- |
 | Open the shared Chromium desktop | Open **浏览器** in a DSH conversation’s right sidebar, or open `/_auth/browser` for the standalone desktop. Both use the workstation login. |
 | Let an Agent use a tab | An Agent can acquire an available lease through `lease_status`. You can also grant a lease in `/mgmt/browser` for up to 120 seconds. Before granting control, `browser-gate` confirms it released held input. |
-| Take over | Choose **接管浏览器**. The Provider stops new calls, lets the current call finish, and returns control. |
+| Take over or return control | Use **接管浏览器** in the sidebar or control page. The Provider drains the current call and reserves the browser for you. Choose **交还给 Agent** to resume automatic leases, or grant it to a specific session. |
+| Record steps | Choose **录制步骤** and then **停止录制**. Download the JSONL timeline under **操作录制** in `/mgmt/browser`. |
 | Allow specific websites | `BROWSER_TOOL_ORIGINS` is optional. Leave it empty in `.env.public` to allow every HTTPS origin, or set comma-separated exact HTTPS origins such as `https://www.example.org,https://docs.example.com` to restrict the Agent to exactly those. Recreate Gateway after changing it. |
 
 When MCP is enabled, the Agent gets its generation with `mcp__browser__lease_status` before calling `navigate`, `read`, or `click`. A configured allowlist constrains tool calls and returned page text; leaving it empty does not. Chromium still applies normal certificate checks, so an origin with a self-signed certificate fails to load — use a publicly trusted origin such as `https://example.com` to confirm the tool path end to end. [Candidate lease behavior](../../docs/adr/0006-agent-first-browser-and-default-open-origins.md)
 
-The sidebar entry requires a Runtime with the Browser Bundle client and a Gateway with browser access enabled. Collapsing the docked sidebar preserves its iframe. Hiding a floating pane closes its tab in DSH. The standalone desktop remains available from `/mgmt/browser`. [Sidebar #5](https://github.com/sagehou/dsh-workstation/issues/5) · [Upstream sidebar evidence](../../docs/roadmap/M0-evidence.md)
+The right sidebar opens automatically when the foreground DSH conversation takes control. The gradient and title identify the occupying conversation while it holds the lease. Collapsing the docked sidebar preserves its iframe. Hiding a floating pane closes its tab in DSH. The standalone desktop remains available from `/mgmt/browser`. [Sidebar #5](https://github.com/sagehou/dsh-workstation/issues/5) · [Upstream sidebar evidence](../../docs/roadmap/M0-evidence.md)
+
+A recording merges operator clicks, input events and navigations with Agent browser tool outcomes. Human steps include structural selectors and site origins. Field contents, printable keys, page text and URL paths are omitted. Completed JSONL files live on `provider-state` and each recording is limited to 5 MiB.
 
 For a lost connection or tab, create a new DSH session and grant it a lease. To keep the conversation, restart Runtime, resume the conversation, and grant a new tab in the same Chromium profile.
 
@@ -186,11 +189,13 @@ docker compose --env-file .env.public exec -T gateway node --input-type=module -
 
 ## Maintain
 
-Open `/mgmt` to check Runtime status and versions, create or verify a DSH_HOME backup, manage the single account, and hand off browser control. Backups and archive checks require verification within the last five minutes. Stop Runtime for CLI upgrades, manual rollback, restore, or a quiescent migration backup. [Runtime maintenance](../README.md#upgrade-and-rollback)
+Open `/mgmt` to check Runtime status and versions, create or verify a DSH_HOME backup, manage the single account, and hand off browser control. Backup creation, archive verification and restore require TOTP verification within the last five minutes. Web backup creation can run while DSH is serving. For a quiescent migration backup or CLI upgrade, rollback or restore, stop Runtime first. [Runtime maintenance](../README.md#upgrade-and-rollback)
 
 ### DSH upgrade and recovery
 
-With Web upgrade support in both images, choose **升级 DSH** in `/mgmt`, supply an exact npm version, and complete TOTP when prompted. The overview shows the phase, any compatibility blockers, the selected version, and the matching backup ID. DSH Web pauses during the operation. Runtime checks the candidate on copied state, takes the backup, switches versions, restarts DSH, and verifies Profile state. If the selected candidate fails to start, Runtime restores the matching backup and restarts the previous version. [Web upgrades #48](https://github.com/sagehou/dsh-workstation/issues/48)
+Choose **升级 DSH** in `/mgmt` to select a published npm version or enter an exact version. Choose **切换** next to an installed version to use the same upgrade transaction. Complete TOTP when prompted. The overview shows the phase, any compatibility blockers, the selected version, and the matching backup ID. DSH Web pauses during the operation. Runtime checks the candidate on copied state, takes the backup, switches versions, restarts DSH, and verifies Profile state. If the selected candidate fails to start, Runtime restores the matching backup and restarts the previous version. [Web upgrades #48](https://github.com/sagehou/dsh-workstation/issues/48)
+
+To restore DSH state, open **备份**, select **恢复** for the target archive, and enter the backup ID to confirm. Runtime verifies the archive before stopping DSH. The archive’s exact DSH version must be installed. Runtime stops DSH Web, takes a safety snapshot, restores the archive and checks the Web boot. If startup fails, it restores the safety snapshot and restarts the prior version. The backup page reports the current phase and safety archive ID. [Web restore #55](https://github.com/sagehou/dsh-workstation/issues/55)
 
 For a CLI upgrade, stop Runtime while Gateway stays up. Use the deployment’s Compose files and `--env-file .env.public` to run `docker compose --env-file .env.public run --rm --no-deps maintenance upgrade <version>`. Start Runtime and check DSH Web, then stop it to run `maintenance verify` and restart it. [Upgrade progress #39](https://github.com/sagehou/dsh-workstation/issues/39)
 
@@ -198,7 +203,7 @@ The Browser Bundle uses the official MCP client that comes with the selected DSH
 
 ### Workspace and skills
 
-The DSH_HOME archive covers settings, credentials, sessions, Profile plugins and their lockfiles, `$DSH_HOME/skills`, and shared skills stored in `$DSH_HOME/.agents/skills`. Back up `/workspace` separately to retain project files and project skills. Back up or mount external targets for linked plugins and skills.
+The DSH_HOME archive covers settings, credentials, sessions, Profile plugins and their lockfiles, `$DSH_HOME/skills`, and shared skills stored in `$DSH_HOME/.agents/skills`. Restore keeps the installed DSH versions and pnpm store. Browser profiles, recordings, and Gateway account data are backed up in their own volumes. Back up `/workspace` separately to retain project files and project skills. Back up or mount external targets for linked plugins and skills.
 
 Before replacing an older Runtime container, export any files in its `/home/node/.agents` with `docker compose --env-file .env.public cp runtime:/home/node/.agents/. ./agents-export`. Copy them into `/dsh-home/.agents` in the persistent volume using the updated Runtime, keeping any existing files.
 
@@ -228,11 +233,11 @@ The Provider tries to reconnect automatically. If the control page still shows `
 
 - HTTP requests and new WebSocket handshakes refresh the idle timer. Open DSH and Selkies WebSockets check the session every two seconds and close on expiry or revocation.
 - Revoke one or all sessions at `/mgmt/account`. After five minutes, use a fresh TOTP code to authorize sensitive changes.
-- To disable or enable the account from the host, replace `bootstrap admin` in the administrator command with `disable` or `enable`. Both commands invalidate current sessions.
+- To disable or enable the account from the host, replace `bootstrap` in the administrator command with `disable` or `enable`. Both commands invalidate current sessions.
 
 ### DSH versions
 
-On first start, Runtime installs official DSH `0.2.2-rc.1`. In a full deployment, the official Plugin Manager adds the Workstation browser Bundle to the persistent Web Profile. Package lifecycle scripts stay disabled during Runtime and Profile installation. The Bundle uses the verified DSH version.
+On first start, Runtime installs official DSH `0.2.2-rc.1`. In a full deployment, the official Plugin Manager adds the Workstation browser Bundle to the persistent Web Profile. Package lifecycle scripts stay disabled during Runtime and Profile installation. The Bundle uses the official MCP client from the active DSH release. Each version switch checks its compatibility.
 
 Back up DSH_HOME before changing a Profile or version. Run the Runtime maintenance commands against the public Compose with `--env-file .env.public`. A version rollback changes the selected install. Restoring migrated data requires a matching backup. [Runtime maintenance](../README.md#upgrade-and-rollback)
 

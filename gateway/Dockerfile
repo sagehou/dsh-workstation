@@ -17,7 +17,7 @@ FROM node AS browser-workers
 WORKDIR /opt/workstation/provider
 COPY provider/package.json provider/package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
-COPY provider/cdp.mjs prototypes/m0/provider/server.mjs prototypes/m0/provider/recorder.js ./
+COPY provider/cdp.mjs prototypes/m0/provider/server.mjs prototypes/m0/provider/recorder.js prototypes/m0/provider/recordings.mjs ./
 WORKDIR /opt/workstation/gate
 COPY browser-gate/package.json browser-gate/package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
