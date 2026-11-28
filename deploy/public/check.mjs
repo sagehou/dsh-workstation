@@ -282,12 +282,15 @@ try {
     await workspace.waitFor({ state: 'hidden' })
     sidebarStep = 'open a conversation and acquire the browser'
     await until('browser control available', async () => (await browserState()).state === 'HUMAN')
-    const { sessionId } = await rpc('session/create', { cwd: '/workspace/' + phase })
+    // workspace/create returns the existing entry for a registered path.
+    const registered = await rpc('workspace/create', { path: '/workspace/' + phase })
+    assert.equal(registered.created, false, 'the directory picker did not register this workspace')
+    const { sessionId } = await rpc('session/create', { workspaceId: registered.workspace.workspaceId })
     const initialTitle = 'Browser session · ' + phase
     await rpc('session/prompt', { sessionId, requestId: randomUUID(), mode: 'queue',
       content: [{ type: 'text', text: 'Prepare the browser sidebar fixture.' }] })
     await rpc('session/rename', { sessionId, title: initialTitle })
-    await page.getByText(initialTitle, { exact: true }).click()
+    await page.getByRole('treeitem').filter({ hasText: initialTitle }).click()
     await page.locator('[data-composer-input][contenteditable="true"]:visible').first().waitFor()
     assert.match(await send(sessionId, 'sidebar', 'lease_status'), /^[a-f0-9-]{36}:\d+$/)
     const owner = (await browserState()).owner
