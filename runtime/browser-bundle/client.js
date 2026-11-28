@@ -29,8 +29,8 @@ window.__ModuleLoader__.load({
           }
           const owner = next.state === 'AGENT' ? next.owner : undefined
           if (!owner?.generation || openedGeneration === owner.generation) return
-          // The public right-sidebar service addresses the foreground conversation.
-          const target = ctx.sidebarRight.commandTarget()
+          // Target the foreground conversation even when keyboard focus is in a floating pane.
+          const target = ctx.sidebarRight.commandTarget(null)
           if (target?.sessionId !== owner.sessionId) return
           try {
             ctx.sidebarRight.openTab(id)

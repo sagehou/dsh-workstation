@@ -266,18 +266,25 @@ try {
     sidebarStep = 'open the workspace picker'
     await addWorkspace.click()
     const workspace = page.getByRole('dialog', { name: 'Select Workspace Directory' })
+    const open = workspace.getByRole('button', { name: 'Open', exact: true })
+    await open.waitFor()
+    await until('initial workspace directory listing', () => open.isEnabled())
     sidebarStep = 'enter the workspace path'
     await workspace.getByRole('button', { name: 'Edit path' }).click()
     const path = workspace.getByRole('textbox', { name: 'Edit path' })
     await path.fill('/workspace/' + phase)
     await page.keyboard.press('Enter')
     sidebarStep = 'confirm the workspace path'
-    await workspace.getByRole('button', { name: 'Open', exact: true }).click()
+    await workspace.getByRole('navigation').getByRole('button', { name: phase, exact: true }).waitFor()
+    await open.click()
+    await workspace.waitFor({ state: 'hidden' })
     sidebarStep = 'open a conversation and acquire the browser'
     await until('browser control available', async () => (await browserState()).state === 'HUMAN')
-    const composer = page.locator('[data-composer-input][contenteditable="true"]').first()
+    const composer = page.locator('[data-composer-input][contenteditable="true"]:visible').first()
     await composer.fill('compose-ci ' + JSON.stringify({ label: 'sidebar', operation: 'lease_status', args: {} }))
-    await composer.press('Enter')
+    const sendButton = page.getByRole('button', { name: 'Send', exact: true })
+    if (await sendButton.isVisible()) await sendButton.click()
+    else await composer.press('Enter')
     const owner = await until('Agent lease from the foreground conversation', async () => {
       const status = await browserState()
       return status.state === 'AGENT' && status.owner

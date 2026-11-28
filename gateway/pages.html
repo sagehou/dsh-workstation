@@ -281,7 +281,7 @@
           <td>{{if .Version}}<code>{{.Version}}</code>{{else}}—{{end}}</td>
           <td class="nowrap">{{fileSize .Bytes}}</td>
           <td class="nowrap">{{if .Modified}}<time datetime="{{.Modified}}">{{archiveTime .Modified}}</time>{{else}}—{{end}}</td>
-          <td>{{if .HasManifest}}<a class="text-action" href="/mgmt/backup/restore?id={{.ID}}">恢复<span class="visually-hidden"> {{.ID}}</span></a>{{else}}<span class="status warning">清单缺失</span>{{end}}</td>
+          <td>{{if .HasManifest}}<a class="text-action" href="/mgmt/backup/restore?id={{.ID}}" aria-label="恢复 {{.ID}}">恢复</a>{{else}}<span class="status warning">清单缺失</span>{{end}}</td>
         </tr>
         {{end}}
       </tbody>

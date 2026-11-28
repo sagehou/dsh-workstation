@@ -292,7 +292,7 @@ time { font-variant-numeric: tabular-nums; }
 .data-table tbody th { font-weight: 610; }
 .component-table th[scope="row"] { inline-size: 28%; }
 .component-table code, .archive-table code { font-size: .88em; }
-.table-scroll { overflow-x: auto; }
+.table-scroll { position: relative; overflow-x: auto; }
 .table-scroll:focus-visible { outline-offset: -3px; }
 .archive-table { min-inline-size: 38rem; }
 .verify-form {
