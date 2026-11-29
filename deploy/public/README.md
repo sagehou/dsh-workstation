@@ -209,7 +209,7 @@ Before replacing an older Runtime container, export any files in its `/home/node
 
 ### Traefik
 
-- For Runtime 0.2.4 and Gateway 0.1.2, use their matching deployment checkout. Rerun `deploy/public/init.sh --release` with the saved domain, proxy, Traefik container and subnet, then load its generated route file. Use `http://gateway:8080/mcp` in any custom DSH MCP configuration that references the Workstation provider.
+- Use the checkout recorded in `deploy/public/release-commit` on `main` for the published Runtime and Gateway. Rerun `deploy/public/init.sh --release` with the saved domain, proxy, Traefik container and subnet, then load its generated route file. Use `http://gateway:8080/mcp` in any custom DSH MCP configuration that references the Workstation provider.
 - To retain the attachment across Traefik recreation, declare `dsh-workstation_workstation` as an external network in Traefik's Compose.
 - If Traefik's IP on the proxy network changes, use the teardown in [Existing deployment migration](#migrate-from-the-auth-service), rerun the initializer with the saved settings, and follow step 4 to reconnect Traefik and reload the routes.
 

@@ -200,7 +200,7 @@ DSH_HOME 归档包含设置、凭据、会话、Profile 插件及其锁文件、
 
 ### Traefik
 
-- 更新 Runtime 0.2.4 和 Gateway 0.1.2 时，使用对应部署提交。沿用原域名、代理网、Traefik 容器和子网重新运行 `deploy/public/init.sh --release`，加载新生成的路由文件。自定义 DSH MCP 配置如引用工作台 Provider，请使用 `http://gateway:8080/mcp`。
+- 更新已发布的 Runtime 和 Gateway 时，使用 `main` 上 `deploy/public/release-commit` 记录的部署提交。沿用原域名、代理网、Traefik 容器和子网重新运行 `deploy/public/init.sh --release`，加载新生成的路由文件。自定义 DSH MCP 配置如引用工作台 Provider，请使用 `http://gateway:8080/mcp`。
 - 如需在重建 Traefik 时保留连接，在它自己的 Compose 中将 `dsh-workstation_workstation` 声明为外部网络。
 - 若 Traefik 在代理网上的 IP 变化，按[已有部署迁移](#从-auth-迁移到-gateway)的步骤停服并拆除旧网络。沿用已保存的配置重新初始化，再按第 4 步接回 Traefik 并更新路由。
 
