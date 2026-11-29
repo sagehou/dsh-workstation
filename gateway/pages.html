@@ -152,7 +152,7 @@
           <pre class="hint-bubble" data-upgrade-blockers>{{with .Upgrade}}{{range .Blockers}}{{.}}{{"\n"}}{{end}}{{end}}</pre>
         </details>
       </div>
-      <progress max="8" value="{{with .Upgrade}}{{upgradeProgress .}}{{else}}0{{end}}" aria-labelledby="upgrade-message" data-upgrade-progress{{if not (and .Upgrade (eq .Upgrade.Result "running"))}} hidden{{end}}></progress>
+      <progress max="8"{{if not (and .Upgrade (eq .Upgrade.Phase "restore"))}} value="{{with .Upgrade}}{{upgradeProgress .}}{{else}}0{{end}}"{{end}} aria-labelledby="upgrade-message" data-upgrade-progress{{if not (and .Upgrade (eq .Upgrade.Result "running"))}} hidden{{end}}></progress>
       <p class="subtle" data-upgrade-backup{{if not (and .Upgrade .Upgrade.Backup)}} hidden{{end}}>{{with .Upgrade}}{{if .Backup}}备份 ID <code>{{.Backup}}</code>{{end}}{{end}}</p>
     </div>
   </section>
@@ -168,7 +168,7 @@
         </li>
         {{end}}
       </ul>
-      <div class="empty"{{if .Runtime.Installed}} hidden{{end}}><p>还没有已安装的版本。</p><a class="button" href="/mgmt/upgrade">安装 DSH</a></div>
+      <div class="empty"{{if .Runtime.Installed}} hidden{{end}}><p>还没有已安装的版本。</p><a class="button" href="/mgmt">刷新版本</a></div>
     </div>
   </section>
 

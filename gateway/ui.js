@@ -94,7 +94,8 @@ if (upgrade) {
       updateAction()
       if (!status) return
       progress.hidden = status.result !== 'running'
-      progress.value = step
+      if (status.phase === 'restore') progress.removeAttribute('value')
+      else progress.value = step
       if (message.textContent !== next) message.textContent = next
       version.textContent = `${status.from} → ${status.to}`
       backup.hidden = !status.backup
@@ -211,7 +212,10 @@ if (restore) {
           if (!restore.hidden) message.textContent = '会话已过期，请刷新页面。'
           return
         }
-        if (response.ok) {
+        if (response.status === 404) {
+          restore.hidden = true
+          restore.dataset.result = ''
+        } else if (response.ok) {
           const data = await response.json()
           restore.hidden = false
           restore.dataset.result = data.status.result

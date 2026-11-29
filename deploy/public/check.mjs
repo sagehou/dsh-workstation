@@ -633,6 +633,11 @@ try {
     assert.ok(application.ok() && (await application.text()).includes('__DSH_BOOT__'))
     await context.storageState({ path: '/ci-state/browser.json' })
     console.log('Gateway restored the matched archive through TOTP-protected confirmation and restarted DSH Web')
+    // An offline recovery clears the status file. The Runtime drill tests that
+    // transition on disk, and this probe tests what an open backup page shows.
+    await page.route('**/mgmt/restore-status', route => route.fulfill({ status: 404 }))
+    await page.locator('[data-restore]').waitFor({ state: 'hidden' })
+    console.log('The backup page drops the obsolete restore status after offline recovery')
   }
 } catch (error) {
   // Playwright's request call log can contain Cookie or Authorization headers.

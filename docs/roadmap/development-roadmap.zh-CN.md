@@ -76,7 +76,7 @@
 
 [#4 — 浏览器人工输入独占与安全交接](https://github.com/sagehou/dsh-workstation/issues/4) 已按 [ADR-0005](../adr/0005-release-held-input-at-selkies.zh-CN.md) 交付。已固定的 Selkies 会在每个输入帧上按实时令牌表判定权限，并且**先**安装新表**再**通告变更，因此权限收回之后发出的释放帧会被丢弃——这正是 M0 的失败现象从服务端视角的表述。不 fork Selkies，而是在输入边界上增加一个小的 `browser-gate`，用上游自带的 `reset_keyboard()` 与 `release_mouse_buttons()` 原语释放已按住输入，排在 Provider 切换令牌表之前，并用 PING/PONG 屏障证明已被派发。
 
-已按住输入的释放是**在真实栈上实测**的，而非推论：在操作者自己的 Selkies 连接上按住鼠标键再交接，由 Agent 的标签页读回「一次按下、一次释放」；按住时直接断开的客户端不会留下按下状态；而移除门禁调用后，同一探针会报告「有按下、无释放」。按住的按键与修饰键、按住时租约过期、按住时 Chromium 重启、Provider 异常退出，仅由「复现真实顺序的假上游」测试覆盖，**尚未**在真实主机实测。在这些实测完成之前，独占性可视为「指针按键与断线场景已证明」，其余尚未证明。
+Public Compose CI 使用固定版本的 Selkies 和 Chromium 实测了输入释放。操作者通过 Selkies 按住鼠标键和普通按键，Agent 自动获取租约后，从同一 Chromium 标签页读到对应的释放事件。测试也覆盖按住鼠标键时断线。修饰键、按住时租约过期、按住时 Chromium 重启和 Provider 异常退出由模拟上游测试覆盖。目标主机单独验收。[Public Compose 证据](https://github.com/sagehou/dsh-workstation/actions/runs/46224669915) · [目标主机 #6](https://github.com/sagehou/dsh-workstation/issues/6)
 
 [#10 — GHCR 镜像发布与不可变部署引用](https://github.com/sagehou/dsh-workstation/issues/10) 增加了 `deploy/public/images.env`（逐镜像的 manifest 摘要）与 `deploy/public/images.sh`（解析器：摘要缺失或畸形即拒绝，绝不回退到标签）。初始化脚本新增 `--release`，把四个按摘要固定的 GHCR 引用写入 `.env.public`；默认模式写入本地构建标签，切换模式会替换这些键而不是追加。`publish-images.yml` 仅在 `v*` 标签或手动触发时运行，`packages: write` 只授予发布作业，仅能由标签或手动触发（fork PR 无法发布），拒绝以不同摘要重发已记录的版本，把 SBOM 与构建来源附着到摘要上，并在最后匿名拉取每个已记录摘要。Public Compose 的归档保留为审计证据。
 
