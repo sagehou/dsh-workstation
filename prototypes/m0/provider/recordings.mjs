@@ -44,10 +44,11 @@ export function recordings(directory, isHuman) {
       current = undefined
       return
     }
+    const entry = { ...data, at: new Date().toISOString() }
     pending++
     void serial(async () => {
       try {
-        if (!file.failed && !file.stopped) await log(file, data)
+        if (!file.failed && !file.stopped) await log(file, entry)
       } catch (cause) {
         file.failed = true
         error = cause.message === 'RECORDING_FULL' ? 'RECORDING_FULL' : 'RECORDING_WRITE_FAILED'
@@ -150,7 +151,12 @@ export function recordings(directory, isHuman) {
       if (!stat?.isFile() || stat.size > maxSize || id === current?.id) return null
       return createReadStream(file)
     }),
-    record,
+    capture() {
+      const file = current
+      return data => {
+        if (file && current === file) record(data)
+      }
+    },
     async attach(page, source) {
       const context = page.context()
       const frames = new WeakMap()

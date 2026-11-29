@@ -96,6 +96,7 @@ for (const scenario of ['restored', 'corrupt archive', 'missing version', 'faile
     const selected = join(dir, 'selection')
     const report = join(dir, 'restore-status.json')
     const journal = join(dir, '.restore-pending')
+    const upgradeReport = join(dir, 'upgrade-status.json')
     const launcher = join(dir, 'fixture.mjs')
     const requested = '20261128T120000Z.010101010101'
     const status = () => JSON.parse(readFileSync(report, 'utf8'))
@@ -103,6 +104,9 @@ for (const scenario of ['restored', 'corrupt archive', 'missing version', 'faile
     let exits = 0
     const interrupted = scenario === 'interrupted swap' || scenario === 'failed recovery'
     writeFileSync(selected, (interrupted ? to : from) + '\n')
+    if (scenario === 'restored') {
+      writeFileSync(upgradeReport, JSON.stringify({ from, to, phase: 'compatibility', result: 'failed', managed: true }))
+    }
     if (interrupted) {
       writeFileSync(journal, '')
       writeFileSync(report, JSON.stringify({ id: requested, from, to, safety: backup, phase: 'restore', result: 'running' }))
@@ -160,6 +164,16 @@ for (const scenario of ['restored', 'corrupt archive', 'missing version', 'faile
         if (restored) {
           assert.equal(status().result, 'restored')
           assert.deepEqual(steps, ['restore-check', 'backup', 'restore'])
+          await supervisor.stop()
+          const restarted = manageWeb(dir, launcher, args => assert.fail('unexpected recovery: ' + args.join(' ')),
+            code => assert.fail('supervisor exited with ' + code))
+          try {
+            await restarted.start()
+            assert.equal(readFileSync(selected, 'utf8').trim(), to)
+            assert.equal(status().result, 'restored')
+          } finally {
+            await restarted.stop()
+          }
         } else if (scenario === 'corrupt archive' || scenario === 'missing version') {
           assert.equal(status().result, 'failed')
           assert.equal(status().error, scenario === 'corrupt archive' ? 'CHECKSUM' : 'VERSION')

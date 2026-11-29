@@ -47,9 +47,11 @@ window.__ModuleLoader__.load({
           const agent = current.state === 'AGENT'
           const controlled = current.state === 'HUMAN' || agent
           const recording = current.record?.active
-          const owner = current.owner?.title || (agent && current.owner?.sessionId ? '未命名会话' : '')
+          const owner = agent && (current.owner?.title || '未命名会话')
           const label = current.state === 'EXPIRED' ? '登录已过期' : labels[current.state] || '正在连接'
-          const operatorLabel = current.humanHold ? '你已接管' : label
+          const human = current.state === 'HUMAN'
+          const held = human && current.humanHold && current.agentEnabled
+          const operatorLabel = held ? '已锁定人工控制' : label
 
           async function action(name, value) {
             if (!state.csrf) return
@@ -60,7 +62,7 @@ window.__ModuleLoader__.load({
               const data = new URLSearchParams({ csrf: state.csrf })
               if (value) data.set('action', value)
               const response = await fetch('/_auth/control/' + name, {
-                method: 'POST', body: data, signal: AbortSignal.timeout(10_000),
+                method: 'POST', body: data, signal: AbortSignal.timeout(28_000),
               })
               if (response.status === 401) {
                 requestRevision++
@@ -85,7 +87,8 @@ window.__ModuleLoader__.load({
                   owner && h('strong', { className: 'workstation-pane-title', title: owner }, owner))),
               h('div', { className: 'workstation-pane-actions' },
                 agent && h('button', { type: 'button', disabled: busy, onClick: () => action('takeover') }, '接管浏览器'),
-                current.humanHold && controlled && h('button', { type: 'button', disabled: busy, onClick: () => action('release') }, '交还给 Agent'),
+                human && current.agentEnabled && !held && h('button', { type: 'button', disabled: busy, onClick: () => action('takeover') }, '锁定人工控制'),
+                held && h('button', { type: 'button', disabled: busy, onClick: () => action('release') }, '交还给 Agent'),
                 h('button', {
                   type: 'button', disabled: busy || !current.csrf || (!controlled && !recording),
                   'data-recording': Boolean(recording), onClick: () => action('record', recording ? 'stop' : 'start'),

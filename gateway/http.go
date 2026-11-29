@@ -378,11 +378,11 @@ func (g *gateway) public(w http.ResponseWriter, r *http.Request) {
 	case "GET /mgmt/upgrade-status":
 		root := os.Getenv("WORKSTATION_DSH_HOME")
 		data := readUpgradeStatus(root)
-		if data == nil {
-			http.NotFound(w, r)
-			return
+		result := map[string]any{"status": data, "runtime": readRuntimeState(root)}
+		if data != nil {
+			result["message"], result["progress"] = data.message(), data.progress()
 		}
-		writeJSON(w, map[string]any{"message": data.message(), "progress": data.progress(), "status": data, "runtime": readRuntimeState(root)})
+		writeJSON(w, result)
 	case "GET /mgmt/backup":
 		g.backupPage(w, r, s)
 	case "GET /mgmt/backup/restore", "POST /mgmt/backup/restore":

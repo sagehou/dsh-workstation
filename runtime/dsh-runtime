@@ -265,13 +265,17 @@ restore_error() {
   printf 'RESTORE_%s\n' "$1" >&2
   die "$2"
 }
-restore_check() {
+backup_files() {
   id=$1
   [[ $id =~ ^[0-9]{8}T[0-9]{6}Z\.[0-9a-f]{12}$ ]] || restore_error ID 'provide a valid backup ID'
   archive="$backup_dir/dsh-home.$id.tgz"
   manifest="$backup_dir/dsh-home.$id.json"
   [[ -f $archive && ! -L $archive ]] || restore_error MISSING "no backup archive for $id"
   [[ -f $manifest && ! -L $manifest ]] || restore_error MANIFEST "backup $id has no usable manifest"
+}
+
+restore_check() {
+  backup_files "$1"
   node "$state" verify --archive "$archive" --manifest "$manifest" --backup "$id" >/dev/null ||
     restore_error CHECKSUM 'backup failed verification; live state is unchanged'
   node -e '
@@ -527,6 +531,10 @@ EOF
       installed+=("$name")
     done
     mv -Tf -- "$next" "$selection" || rollback_restore
+    # A completed offline repair supersedes any transaction left by the supervisor.
+    if [[ ${DSH_RUNTIME_MANAGED_UPGRADE:-} != 1 ]]; then
+      rm -f -- "$root/upgrade-status.json" "$root/restore-status.json"
+    fi
     rm -f -- "$restore_pending"
     rm -rf -- "$stage" "$hold"
     active=$restore_to previous=
@@ -551,13 +559,8 @@ EOF
   check)
     # Verify a backup without restoring it, so an operator can prove an archive
     # is usable before they depend on it.
-    id=${2:-}
-    [[ -n $id ]] || die 'usage: dsh-runtime check BACKUP_ID'
-    archive="$backup_dir/dsh-home.$id.tgz"
-    [[ -f $archive ]] || die "no backup archive for $id in $backup_dir"
-    manifest="${archive%.tgz}.json"
-    [[ -f $manifest ]] || die "backup $id has no manifest; refusing an unverifiable backup"
-    node "$state" verify --archive "$archive" --manifest "$manifest"
+    backup_files "${2:-}"
+    node "$state" verify --archive "$archive" --manifest "$manifest" --backup "$id"
     node -e '
       const m = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))
       const here = process.argv[2]

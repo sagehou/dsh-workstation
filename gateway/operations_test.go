@@ -32,8 +32,16 @@ func TestUpgradeStatusWhileRuntimeIsStopped(t *testing.T) {
 		}
 	}
 	const path = "/mgmt/upgrade-status"
-	response(t, request(g, req(g, "GET", path, nil, sessionCookie)), 404)
 	write("selection", "0.2.2-rc.1\n")
+	idle := request(g, req(g, "GET", path, nil, sessionCookie))
+	response(t, idle, 200)
+	var inventory struct {
+		Status  *upgradeStatus
+		Runtime runtimeState
+	}
+	if err := json.Unmarshal(idle.Body.Bytes(), &inventory); err != nil || inventory.Status != nil || inventory.Runtime.Active != "0.2.2-rc.1" {
+		t.Fatalf("idle upgrade endpoint omitted the Runtime inventory: %s, %v", idle.Body, err)
+	}
 	write(".lock", "")
 	write("upgrade-status.json", `{"from":"0.2.2-rc.1","to":"0.2.2-rc.5","phase":"compatibility","result":"running"}`)
 	response(t, request(g, req(g, "GET", path, nil)), 401)

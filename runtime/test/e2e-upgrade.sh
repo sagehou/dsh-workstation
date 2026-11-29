@@ -281,7 +281,14 @@ pass restore "restored $backup_id and removed the simulated migration"
 runtime_cmd check "$backup_id" >"$work/check.log" 2>&1 || fail check "check failed: $(cat "$work/check.log")"
 grep -q '"ok": true' "$work/check.log" || fail check 'check did not confirm the archive'
 grep -q 'restores DSH 0.2.2-rc.1' "$work/check.log" || fail check 'check did not name the recorded version'
-pass check 'check verified the archive and reported its DSH version without restoring'
+copy_id=20261128T120000Z.000000000004
+cp "$backup/dsh-home.$backup_id.tgz" "$backup/dsh-home.$copy_id.tgz"
+cp "$backup/dsh-home.$backup_id.json" "$backup/dsh-home.$copy_id.json"
+if runtime_cmd check "$copy_id" >"$work/check-copy.log" 2>&1; then
+  fail check 'verification accepted a manifest from a different archive ID'
+fi
+grep -q 'backup ID does not match the manifest' "$work/check-copy.log" || fail check 'missing archive ID mismatch'
+pass check 'check verified the archive and refused a manifest with a different backup ID'
 
 # --- 8c. the restore kept the caches it never archived -------------------
 [ "$(ls "$home/runtime/versions" | tr '\n' ' ')" == "$before_versions" ] ||
@@ -345,12 +352,16 @@ pass mismatch 'a backup whose DSH version is not installed was refused'
 # A previous process could have died after moving data to its hold directory.
 # Startup and new snapshots must refuse the partly restored state.
 touch "$home/runtime/.restore-pending"
+printf '{"phase":"restore","managed":true,"result":"running"}\n' > "$home/runtime/upgrade-status.json"
+printf '{"phase":"recover","managed":true,"result":"recovery-failed"}\n' > "$home/runtime/restore-status.json"
 if runtime_cmd serve >"$work/start-pending.log" 2>&1 || runtime_cmd backup >"$work/backup-pending.log" 2>&1; then
   fail recover 'incomplete restore did not prevent startup and backup'
 fi
 grep -q 'restore is incomplete' "$work/start-pending.log" || fail recover 'missing recovery instructions'
 runtime_cmd restore "$backup_id" >"$work/recovery.log" 2>&1 || fail recover "$(cat "$work/recovery.log")"
 [[ ! -e $home/runtime/.restore-pending ]] || fail recover 'successful recovery left the state marked incomplete'
-pass recover 'startup and backup refused incomplete state until a verified restore finished'
+[[ ! -e $home/runtime/upgrade-status.json && ! -e $home/runtime/restore-status.json ]] ||
+  fail recover 'offline recovery left the supervisor an obsolete transaction to replay'
+pass recover 'verified offline recovery cleared the interrupted transactions'
 
 printf 'runtime e2e OK: gate, backup, detect, pointer vs data, restore, refusals, audit\n'

@@ -10,7 +10,7 @@
   {{if or (eq .View "login") (eq .View "account")}}
   <script src="/_auth/passkey.js" defer></script>
   {{end}}
-  {{if or (eq .View "login") (eq .View "account") (eq .View "operations") (eq .View "upgrade") (eq .View "backup") (eq .View "restore")}}
+  {{if or (eq .View "login") (eq .View "account") (eq .View "operations") (eq .View "upgrade") (eq .View "backup") (eq .View "restore") (eq .View "control")}}
   <script src="/_auth/ui.js" defer></script>
   {{end}}
 </head>
@@ -43,7 +43,9 @@
       {{else if eq .View "upgrade"}}<section class="panel task-panel">{{template "upgrade-form" .}}</section>
       {{else if eq .View "backup"}}{{template "backup" .}}
       {{else if eq .View "restore"}}{{template "restore" .}}
-      {{else if eq .View "control"}}{{template "browser" .}}
+      {{else if eq .View "control"}}
+      {{if .BrowserEnabled}}<p class="visually-hidden" role="status" data-browser-announcement></p>{{end}}
+      <div{{if .BrowserEnabled}} data-browser-controls{{end}}>{{template "browser" .}}</div>
       {{else if eq .View "account"}}{{template "account" .}}
       {{else if eq .View "dsh-unavailable"}}<a class="button primary" href="/mgmt">查看 Runtime 状态</a>
       {{else}}{{template "account-task" .}}
@@ -158,8 +160,7 @@
   <section class="panel versions-card">
     <div class="panel-heading"><h2 id="versions-title">已安装的版本</h2></div>
     <div class="panel-body" data-installed-versions>
-      {{if .Runtime.Installed}}
-      <ul class="data-list version-list" role="list">
+      <ul class="data-list version-list" role="list"{{if not .Runtime.Installed}} hidden{{end}}>
         {{range .Runtime.Installed}}
         <li>
           <span class="version-entry"><code>{{.}}</code>{{if eq . $.Runtime.Active}}<span class="status success">使用中</span>{{else if eq . $.Runtime.Previous}}<span class="status muted">上一个版本</span>{{end}}</span>
@@ -167,7 +168,7 @@
         </li>
         {{end}}
       </ul>
-      {{else}}<div class="empty"><p>还没有已安装的版本。</p><a class="button" href="/mgmt">刷新版本</a></div>{{end}}
+      <div class="empty"{{if .Runtime.Installed}} hidden{{end}}><p>还没有已安装的版本。</p><a class="button" href="/mgmt/upgrade">安装 DSH</a></div>
     </div>
   </section>
 
@@ -337,9 +338,10 @@
       {{end}}
     </div>
     <div class="panel-body">
-      <p class="control-state">{{template "browser-state" .Control.State}}</p>
+      <p class="control-state" data-browser-state>{{if and (eq .Control.State "HUMAN") .Control.HumanHold .Control.AgentEnabled}}<span class="status success">已锁定人工控制</span>{{else}}{{template "browser-state" .Control.State}}{{end}}</p>
+      {{if eq .Control.Reason "RESET_NEEDS_NEW_BROWSER"}}<p class="feedback error">重启 Browser 容器后恢复控制。</p>{{end}}
       <dl class="control-metrics">
-        {{if and .Control.Owner (eq .Control.State "AGENT")}}<div><dt>占用会话</dt><dd class="session-owner">{{if .Control.Owner.Title}}{{.Control.Owner.Title}}{{else}}未命名会话{{end}}</dd></div>{{end}}
+        {{if and .Control.Owner (eq .Control.State "AGENT")}}<div><dt>占用会话</dt><dd class="session-owner" data-browser-owner>{{if .Control.Owner.Title}}{{.Control.Owner.Title}}{{else}}未命名会话{{end}}</dd></div>{{end}}
         <div><dt>活动 DSH 会话</dt><dd>{{len .Control.Peers}}</dd></div>
         {{if .Control.InFlight}}<div><dt>当前操作</dt><dd>执行中</dd></div>{{end}}
       </dl>
@@ -352,10 +354,14 @@
         <button class="button primary" type="submit" name="action" value="takeover">接管浏览器</button>
         {{end}}
       </form>
-      {{else if .Control.HumanHold}}
+      {{else if and (eq .Control.State "HUMAN") .Control.AgentEnabled}}
       <form action="/_auth/control" method="post">
         {{template "csrf" .CSRF}}
+        {{if .Control.HumanHold}}
         <button class="button primary" type="submit" name="action" value="release">交还给 Agent</button>
+        {{else}}
+        <button class="button" type="submit" name="action" value="takeover">锁定人工控制</button>
+        {{end}}
       </form>
       {{else if ne .Control.State "HUMAN"}}<a class="button" href="/mgmt/browser">刷新状态</a>
       {{end}}
@@ -397,7 +403,8 @@
   {{template "recordings" .}}
 </div>
 {{else}}
-<section class="panel panel-body">
+<section class="panel empty">
+  <p class="control-state" data-browser-state>浏览器控制服务不可用。</p>
   <a class="button" href="/mgmt/browser">刷新状态</a>
 </section>
 {{end}}
@@ -573,7 +580,7 @@
 <section class="panel recordings-panel" aria-labelledby="recordings-title">
   <div class="panel-heading">
     <h2 id="recordings-title">操作录制</h2>
-    {{if .Control.Record.Active}}<span class="status recording">录制中</span>{{end}}
+    {{if .Control.Record.Active}}<span class="status recording" data-browser-recording>录制中</span>{{end}}
   </div>
   <div class="panel-body">
     {{if .Control.Record.Error}}<p class="feedback error" role="status">{{if eq .Control.Record.Error "RECORDING_FULL"}}录制已达到大小上限。{{else}}录制已中断。{{end}}</p>{{end}}

@@ -133,6 +133,10 @@ func csrfValue(w http.ResponseWriter, r *http.Request) string {
 }
 
 func (g *gateway) render(w http.ResponseWriter, r *http.Request, p page) {
+	g.renderTemplate(w, r, "page", p)
+}
+
+func (g *gateway) renderTemplate(w http.ResponseWriter, r *http.Request, name string, p page) {
 	p.BrowserEnabled = g.browserEnabled
 	p.CSRF = csrfValue(w, r)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -140,7 +144,7 @@ func (g *gateway) render(w http.ResponseWriter, r *http.Request, p page) {
 	// version or backup list that has since changed.
 	w.Header().Set("Cache-Control", "no-store")
 	var body bytes.Buffer
-	if err := ui.Execute(&body, p); err != nil {
+	if err := ui.ExecuteTemplate(&body, name, p); err != nil {
 		slog.Error("template render failed", "view", p.View, "reason", err.Error())
 		unavailable(w)
 		return

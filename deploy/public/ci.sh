@@ -455,6 +455,7 @@ if [[ $console_drill == 1 ]]; then
   check browser
   check sidebar-upgraded
   echo 'Gateway upgraded DSH from 0.2.2-rc.1 to 0.2.2-rc.5 and the installed Browser Bundle served real MCP tools'
+  check browser-handover
   compose up -d --no-build --force-recreate --wait --wait-timeout 60 gateway
   check recording-persistence
   compose exec -T runtime sh -ec '

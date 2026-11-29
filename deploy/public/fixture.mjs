@@ -4,27 +4,34 @@ import { createServer as https } from 'node:https'
 import { json } from 'node:stream/consumers'
 
 https({ key: readFileSync('/fixture/key.pem'), cert: readFileSync('/fixture/cert.pem') }, (req, res) => {
-  const name = { '/alpha': 'WTAB_ALPHA', '/beta': 'WTAB_BETA' }[req.url]
+  const name = { '/alpha': 'WTAB_ALPHA', '/beta': 'WTAB_BETA', '/slow': 'WTAB_ALPHA' }[req.url]
   if (!name) return res.writeHead(404).end()
   // The page is also the witness for the #4 held-input case. It counts the
   // pointer events the real Selkies desktop delivers to this document, so the
   // Agent can read back whether a button the operator pressed was released
   // before it took the tab. `document` is the same tree the desktop drives.
-  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(`<title>${name}</title>
+  const body = `<title>${name}</title>
 <p>${name}</p>
-<p id=w>CI_HOLD mousedown=0 mouseup=0</p>
+<p id=w>CI_HOLD mousedown=0 mouseup=0 keydown=0 keyup=0</p>
 <label>Recording fixture <input id="recording-fixture" autofocus></label>
 <script>
-  const counts = { mousedown: 0, mouseup: 0 }
+  const counts = { mousedown: 0, mouseup: 0, keydown: 0, keyup: 0 }
   const render = () => {
-    document.getElementById('w').textContent =
-      'CI_HOLD mousedown=' + counts.mousedown + ' mouseup=' + counts.mouseup
+    document.getElementById('w').textContent = 'CI_HOLD ' + Object.entries(counts)
+      .map(([type, count]) => type + '=' + count).join(' ')
   }
-  for (const type of ['mousedown', 'mouseup']) {
-    window.addEventListener(type, () => { counts[type]++; render() }, true)
+  for (const type of Object.keys(counts)) {
+    window.addEventListener(type, event => {
+      if (type.startsWith('key') && (event.code !== 'KeyA' || event.repeat)) return
+      counts[type]++
+      render()
+    }, true)
   }
   window.addEventListener('click', () => document.getElementById('recording-fixture').focus())
-</script>`)
+</script>`
+  const send = () => res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(body)
+  if (req.url === '/slow') setTimeout(send, 9300)
+  else send()
 }).listen(443, '0.0.0.0')
 
 function reply(res, model, action, text) {
@@ -64,13 +71,11 @@ createServer(async (req, res) => {
     const result = blocks.findLast(block => block.type === 'tool_result' && block.tool_use_id === id)
     if (result) {
       const content = JSON.stringify(result.content)
-      // The held-input witness reads back as CI_HOLD mousedown=N mouseup=M. It
-      // is reported only for a label that asks for it, so an ordinary `read`
-      // still answers with the tab marker the other assertions compare against.
+      // Only the held-input probes need the witness counts. Other reads use the tab marker.
       if (label.startsWith('hold-')) {
-        const hold = content.match(/CI_HOLD mousedown=(\d+) mouseup=(\d+)/)
+        const hold = content.match(/CI_HOLD mousedown=(\d+) mouseup=(\d+) keydown=(\d+) keyup=(\d+)/)
         return reply(res, data.model, null, hold
-          ? 'CI_RESULT_' + label + '=HOLD:' + hold[1] + ':' + hold[2]
+          ? 'CI_RESULT_' + label + '=HOLD:' + hold.slice(1).join(':')
           : 'CI_RESULT_' + label + '=NO_WITNESS')
       }
       const value = content.match(/\b(?:[a-f0-9-]{36}:\d+|WTAB_(?:ALPHA|BETA)|OK|NO_LEASE|HUMAN_CONTROL|NOT_OWNER|STALE_GENERATION|TAB_UNAVAILABLE|HANDOVER|BUSY|DISCONNECTED|EXPIRED|ORIGIN_NOT_ALLOWED|ACTION_UNCERTAIN)\b/g)?.at(-1)

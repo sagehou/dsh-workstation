@@ -193,7 +193,7 @@ export function manageWeb(dir, launcher, command, onExit) {
       }
       const status = lastStatus()
       let restored
-      if (status?.managed && ['running', 'selected', 'failed', 'recovery-failed'].includes(status.result)) {
+      if (status?.managed && ['running', 'selected', 'recovery-failed'].includes(status.result)) {
         if (selection() === status.to || (status.phase === 'restore' && existsSync(pendingRestore))) {
           if (status.phase === 'verify' && await startWeb(true).then(() => true, () => false)) {
             record(status, 'verify', 'verification-failed')

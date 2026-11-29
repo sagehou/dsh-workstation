@@ -148,12 +148,12 @@ install -m 0644 "${WORKSTATION_STATE:-.workstation}/edge/routes.yml" "$traefik_d
 | --- | --- |
 | 打开共享 Chromium | 在 DSH 会话的右侧栏选「浏览器」，也可以通过 `/_auth/browser` 打开独立桌面。两处沿用工作台登录。 |
 | 让 Agent 使用标签页 | Agent 可以通过 `lease_status` 取得空闲租约，也可以在 `/mgmt/browser` 手动授予最长 120 秒的租约。`browser-gate` 确认已按住的输入释放后，才会移交控制权。 |
-| 接管或交还控制权 | 在侧栏或控制页选择「接管浏览器」。Provider 等当前操作结束后把控制权留给操作者。选择「交还给 Agent」恢复自动租约，或手动授予指定会话。 |
+| 接管或锁定人工控制 | 在侧栏或控制页选择「接管浏览器」，等待当前 Agent 操作结束。空闲时可以选择「锁定人工控制」。Gateway 重建后仍保留锁定。选择「交还给 Agent」恢复自动租约，或手动授权给指定会话。 |
 | 指定 Agent 可用的网站 | `BROWSER_TOOL_ORIGINS` 是可选项。在 `.env.public` 中留空即允许所有 HTTPS 源；填入逗号分隔的 HTTPS 源（例如 `https://www.example.org,https://docs.example.com`）则只允许这些源。改动后需重建 Gateway。 |
 
 MCP 启用时，Agent 先用 `mcp__browser__lease_status` 获取代次，再调用 `navigate`、`read` 或 `click`。配置了来源清单时它约束工具调用和返回的页面文本；留空则不约束。Chromium 仍会执行正常的证书校验，自签名证书的源会加载失败——要端到端确认工具链路，请使用 `https://example.com` 这类公信证书源。[候选版租约行为](../../docs/adr/0006-agent-first-browser-and-default-open-origins.md)
 
-前台 DSH 会话取得控制权时，右侧栏会自动打开浏览器。渐变边框和会话标题标明当前占用者。折叠停靠的侧栏会保留 iframe。隐藏浮动面板时，DSH 会关闭该页签。`/mgmt/browser` 仍可打开独立桌面。[侧栏 #5](https://github.com/sagehou/dsh-workstation/issues/5) · [上游侧栏验收](../../docs/roadmap/M0-evidence.zh-CN.md)
+前台 DSH 会话取得控制权时，右侧栏会自动打开浏览器。渐变边框和会话标题标明当前占用者。折叠停靠的侧栏会保留 iframe。隐藏浮动面板时，DSH 会关闭该页签。已打开的 `/mgmt/browser` 控制页会自动更新占用会话和录制状态。[侧栏 #5](https://github.com/sagehou/dsh-workstation/issues/5) · [上游侧栏验收](../../docs/roadmap/M0-evidence.zh-CN.md)
 
 「录制步骤」将操作者点击、输入事件和顶层导航与 Agent 工具结果写入同一份时间线。内嵌框架与跨站框架中的操作也会录制。录制保留结构选择器和站点来源，省略输入内容、可打印按键、页面文本和 URL 路径。停止后可在 `/mgmt/browser` 下载 JSONL。每份录制最多 5 MiB，保存在 `provider-state` 卷。
 

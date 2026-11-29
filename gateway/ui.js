@@ -18,6 +18,8 @@ if (upgrade) {
   const progress = upgrade.querySelector('[data-upgrade-progress]')
   const active = document.querySelector('[data-active-version]')
   const versions = document.querySelector('[data-installed-versions]')
+  const list = versions.querySelector('ul')
+  const empty = versions.querySelector('.empty')
   const opener = document.querySelector('[data-upgrade-open]')
   const dialog = document.querySelector('[data-upgrade-dialog]')
   if (typeof dialog?.showModal === 'function') {
@@ -35,6 +37,44 @@ if (upgrade) {
   }
   updateAction()
   let statusKey
+  let inventoryKey
+  function updateInventory(runtime) {
+    const key = JSON.stringify(runtime)
+    if (key === inventoryKey) return
+    active.textContent = runtime.active || (runtime.readError ? '状态不可用' : '未选择')
+    const focused = list.contains(document.activeElement) ? document.activeElement.getAttribute('href') : null
+    let restoreFocus
+    const rows = runtime.installed.map(installed => {
+      const row = document.createElement('li')
+      const label = document.createElement('code')
+      label.textContent = installed
+      const entry = document.createElement('span')
+      entry.className = 'version-entry'
+      entry.append(label)
+      row.append(entry)
+      if (installed === runtime.active || installed === runtime.previous) {
+        const state = document.createElement('span')
+        const current = installed === runtime.active
+        state.className = current ? 'status success' : 'status muted'
+        state.textContent = current ? '使用中' : '上一个版本'
+        entry.append(state)
+      }
+      if (installed !== runtime.active) {
+        const action = document.createElement('a')
+        action.className = 'text-action'
+        action.href = '/mgmt/upgrade?version=' + encodeURIComponent(installed)
+        action.textContent = '切换'
+        if (action.getAttribute('href') === focused) restoreFocus = action
+        row.append(action)
+      }
+      return row
+    })
+    list.replaceChildren(...rows)
+    list.hidden = rows.length === 0
+    empty.hidden = !list.hidden
+    restoreFocus?.focus({ preventScroll: true })
+    inventoryKey = key
+  }
   const update = async () => {
     try {
       if (document.hidden) return
@@ -45,12 +85,14 @@ if (upgrade) {
       }
       if (!reply.ok) return
       const { message: next, status, progress: step, runtime } = await reply.json()
-      const key = JSON.stringify({ next, status, runtime })
+      updateInventory(runtime)
+      const key = JSON.stringify(status)
       if (key === statusKey) return
       statusKey = key
-      upgrade.hidden = false
-      upgrade.dataset.result = status.result
+      upgrade.hidden = !status
+      upgrade.dataset.result = status?.result ?? ''
       updateAction()
+      if (!status) return
       progress.hidden = status.result !== 'running'
       progress.value = step
       if (message.textContent !== next) message.textContent = next
@@ -60,37 +102,6 @@ if (upgrade) {
       const reasons = status.blockers ?? []
       details.hidden = reasons.length === 0
       blockers.textContent = reasons.join('\n')
-      if (runtime.active) active.textContent = runtime.active
-      if (runtime.installed.length) {
-        const list = document.createElement('ul')
-        list.className = 'data-list version-list'
-        list.setAttribute('role', 'list')
-        for (const installed of runtime.installed) {
-          const row = document.createElement('li')
-          const label = document.createElement('code')
-          label.textContent = installed
-          const entry = document.createElement('span')
-          entry.className = 'version-entry'
-          entry.append(label)
-          row.append(entry)
-          if (installed === runtime.active || installed === runtime.previous) {
-            const state = document.createElement('span')
-            const current = installed === runtime.active
-            state.className = current ? 'status success' : 'status muted'
-            state.textContent = current ? '使用中' : '上一个版本'
-            entry.append(state)
-          }
-          if (installed !== runtime.active) {
-            const action = document.createElement('a')
-            action.className = 'text-action'
-            action.href = '/mgmt/upgrade?version=' + encodeURIComponent(installed)
-            action.textContent = '切换'
-            row.append(action)
-          }
-          list.append(row)
-        }
-        versions.replaceChildren(list)
-      }
     } catch {
       // A transient network error leaves the last observed phase visible.
     }
@@ -99,6 +110,76 @@ if (upgrade) {
     if (await update() !== false) setTimeout(poll, 3000)
   }
   poll()
+}
+
+const browserControls = document.querySelector('[data-browser-controls]')
+if (browserControls) {
+  const announcement = document.querySelector('[data-browser-announcement]')
+  const stateText = node => [node.querySelector('[data-browser-state]')?.textContent.trim(),
+    node.querySelector('[data-browser-owner]')?.textContent.trim()].filter(Boolean).join(' · ')
+  let markup = browserControls.innerHTML
+  function renderControls(next) {
+    const focused = document.activeElement
+    let focusTarget
+    if (browserControls.contains(focused)) {
+      if (focused.id) focusTarget = next.getElementById(focused.id)
+      else for (const attribute of ['value', 'href', 'aria-label']) {
+        const value = focused.getAttribute(attribute)
+        if (!value) continue
+        focusTarget = next.querySelector(`${focused.localName}[${attribute}="${CSS.escape(value)}"]`)
+        break
+      }
+    }
+    for (const id of ['peer', 'seconds']) {
+      const field = next.getElementById(id)
+      const value = browserControls.querySelector('#' + id)?.value
+      if (field && value !== undefined && (id === 'seconds' || [...field.options].some(option => option.value === value))) {
+        field.value = value
+      }
+    }
+    for (const summary of browserControls.querySelectorAll('details[open] > summary[aria-label]')) {
+      const label = CSS.escape(summary.getAttribute('aria-label'))
+      const hint = next.querySelector(`summary[aria-label="${label}"]`)
+      if (hint) hint.parentElement.open = true
+    }
+    const before = stateText(browserControls)
+    const after = stateText(next)
+    const recording = Boolean(next.querySelector('[data-browser-recording]'))
+    const wasRecording = Boolean(browserControls.querySelector('[data-browser-recording]'))
+    browserControls.replaceChildren(next)
+    focusTarget?.focus({ preventScroll: true })
+    if (before !== after || recording !== wasRecording) {
+      announcement.textContent = [after, recording ? '录制中' : wasRecording ? '录制已停止' : ''].filter(Boolean).join(' · ')
+    }
+  }
+  async function pollBrowser() {
+    try {
+      if (!document.hidden) {
+        const reply = await fetch('/_auth/control/state?format=html', { signal: AbortSignal.timeout(8000) })
+        if (reply.status === 401) {
+          browserControls.hidden = true
+          announcement.className = 'feedback error'
+          const login = document.createElement('a')
+          login.href = '/_auth/login?next=%2Fmgmt%2Fbrowser'
+          login.textContent = '重新登录'
+          announcement.replaceChildren('会话已过期。 ', login)
+          return
+        }
+        if (reply.ok && reply.headers.get('Content-Type')?.startsWith('text/html')) {
+          const template = document.createElement('template')
+          template.innerHTML = await reply.text()
+          if (template.innerHTML !== markup) {
+            markup = template.innerHTML
+            renderControls(template.content)
+          }
+        }
+      }
+    } catch {
+      // Keep the current controls across transient network errors.
+    }
+    setTimeout(pollBrowser, 3000)
+  }
+  void pollBrowser()
 }
 
 for (const form of document.querySelectorAll('[data-upgrade-form], [data-submit-once]')) {

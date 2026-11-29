@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { existsSync, rmSync, writeFileSync } from 'node:fs'
 import { readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { Readable } from 'node:stream'
@@ -15,6 +16,7 @@ const [master, controller, sentinel, admin] = await Promise.all(
   ['m0_master', 'm0_controller', 'm0_sentinel', 'm0_admin'].map(name => readFile('/run/secrets/' + name, 'utf8')),
 )
 const publicMode = process.env.WORKSTATION_PROVIDER === '1'
+const agentEnabled = publicMode && process.env.WORKSTATION_BROWSER_MCP === '1'
 const enroll = publicMode ? (await readFile('/run/secrets/browser_enroll', 'utf8')).trim() : ''
 if (publicMode && !/^[0-9a-f]{64}$/.test(enroll)) throw Error('Invalid workstation MCP admission key')
 // The allowlist is optional. `BROWSER_TOOL_ORIGINS` names origins the Agent may
@@ -47,6 +49,7 @@ const gateControl = publicMode ? (await readFile('/run/secrets/gate_control', 'u
 if (publicMode && !/^[0-9a-f]{64}$/.test(gateControl)) throw Error('Invalid gate control credential')
 const fixture = 'http://witness:8081/'
 const fencePath = '/state/browser-fence'
+const holdPath = '/state/browser-human-hold'
 const boot = randomUUID()
 const digest = text => createHash('sha256').update(text ?? '').digest('hex')
 const tickets = new Map()
@@ -54,7 +57,16 @@ const usedTickets = new Map()
 const webTicketLifetime = 5 * 60_000
 let state = 'DISCONNECTED', reason = 'BOOT', nextGeneration = 0
 let browser, browserId, page, lease, expiry, flight, recovering
-let humanHold = false
+let humanHold = publicMode && existsSync(holdPath)
+let recoveryError
+
+function setHumanHold(held) {
+  if (humanHold === held) return
+  // Persist the operator's choice before another request can acquire a lease.
+  if (held) writeFileSync(holdPath, '', { mode: 0o600 })
+  else rmSync(holdPath, { force: true })
+  humanHold = held
+}
 
 class Denied extends Error {
   constructor(code, status = 409) {
@@ -108,6 +120,7 @@ async function input(locked) {
 function fault(code) {
   state = 'DISCONNECTED'
   reason = code
+  recoveryError = undefined
   lease = undefined
   clearTimeout(expiry)
 }
@@ -189,7 +202,11 @@ async function recover() {
     check(browser.isConnected(), 'BROWSER_LOST')
     state = 'HUMAN'
     reason = 'RECOVERED'
+    recoveryError = undefined
     return { state, browser: info.Browser, protocol: info['Protocol-Version'] }
+  } catch (error) {
+    recoveryError = error instanceof Denied ? error.message : undefined
+    throw error
   } finally {
     recovering = false
   }
@@ -265,8 +282,8 @@ async function grant(peerId, ttl, { automatic = false, intent } = {}) {
     check(state === 'HANDOVER' && browser.isConnected() && peer.stream, 'OWNER_LOST_DURING_GRANT')
     check(liveBinding(binding), 'TAB_UNAVAILABLE')
     const generation = boot + ':' + ++nextGeneration
+    setHumanHold(false)
     lease = { peer, binding, generation, automatic, expires: performance.now() + ttl }
-    humanHold = false
     state = 'AGENT'
     reason = 'GRANTED'
     armExpiry(ttl)
@@ -278,6 +295,7 @@ async function grant(peerId, ttl, { automatic = false, intent } = {}) {
 }
 async function handover(cause) {
   check(state === 'AGENT', 'NO_AGENT')
+  if (publicMode && cause === 'TAKEOVER') setHumanHold(true)
   state = 'HANDOVER'
   reason = cause
   clearTimeout(expiry)
@@ -288,7 +306,6 @@ async function handover(cause) {
     await input(false)
     await rm(fencePath, { force: true })
     check(state === 'HANDOVER' && browser.isConnected(), 'BROWSER_LOST')
-    if (publicMode && cause === 'TAKEOVER') humanHold = true
     state = 'HUMAN'
     return { state }
   } catch (error) {
@@ -394,43 +411,39 @@ async function browserAction(peer, args, operation) {
     lease.expires = performance.now() + AUTO_LEASE_MS
     armExpiry(AUTO_LEASE_MS)
   }
-  // Keep action outcomes in the same timeline as the operator's steps.
-  const recordOutcome = outcome => recorder.record({
-    source: 'agent', event: operation, generation: args.generation, sessionId: peer.label,
-    origin: webOrigin(target), role: operation === 'click' ? args.role : undefined, outcome,
-  })
+  const record = recorder.capture()
   const work = (async () => {
     if (operation === 'navigate') await tab.goto(target, { waitUntil: 'domcontentloaded', timeout: 10_000 })
     if (operation === 'click') {
       const match = tab.getByRole(args.role, { name: args.name, exact: true })
       await match.click({ timeout: 4_000 })
     }
-    if (!allowed(tab.url())) {
-      recordOutcome('ORIGIN_NOT_ALLOWED')
-      return toolResult('ORIGIN_NOT_ALLOWED')
-    }
-    if (operation !== 'read') { recordOutcome('OK'); return textResult('OK') }
-    // Browser-side constants only; no model-supplied JavaScript.
+    if (!allowed(tab.url())) return toolResult('ORIGIN_NOT_ALLOWED')
+    if (operation !== 'read') return textResult('OK')
     const visible = await tab.evaluate(() => (document.body?.innerText ?? '').slice(0, 8000))
-    const ok = allowed(tab.url())
-    // The text itself is not stored: a recording is a timeline, not a transcript,
-    // and page content is where credentials end up.
-    recordOutcome(ok ? 'OK' : 'ORIGIN_NOT_ALLOWED')
-    return ok ? textResult(visible) : toolResult('ORIGIN_NOT_ALLOWED')
+    return allowed(tab.url()) ? textResult(visible) : toolResult('ORIGIN_NOT_ALLOWED')
   })()
-  flight = work
   let timer
+  // A takeover waits on the same deadline. An uncertain action keeps the
+  // persisted fence in place until a new Chromium process is available.
+  flight = Promise.race([work, new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('browser timeout')), 12_000)
+  })])
+  let outcome = 'ACTION_UNCERTAIN'
   try {
-    return await Promise.race([work, new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error('browser timeout')), 12_000)
-    })])
+    const result = await flight
+    outcome = result.isError ? result.content[0].text : 'OK'
+    return result
   } catch {
-    recordOutcome('ACTION_UNCERTAIN')
-    fault('ACTION_UNCERTAIN')
-    return toolResult('ACTION_UNCERTAIN')
+    fault(outcome)
+    return toolResult(outcome)
   } finally {
     clearTimeout(timer)
     flight = undefined
+    record({
+      source: 'agent', event: operation, generation: args.generation, sessionId: peer.label,
+      origin: webOrigin(target), role: operation === 'click' ? args.role : undefined, outcome,
+    })
   }
 }
 function publicTools(server, peer) {
@@ -545,8 +558,8 @@ async function control(req, res) {
     const peers = publicMode ? [...tickets.values()].filter(peer => peer.label && peer.stream)
       .map(peer => ({ id: peer.id, label: peer.label, title: peer.title, tab: Boolean(liveBinding(peer.binding)) })) : undefined
     const owner = lease?.peer.label ? { sessionId: lease.peer.label, title: lease.peer.title, generation: lease.generation } : undefined
-    return respond(res, 200, { state, reason, inFlight: Boolean(flight), lease: Boolean(lease), mcpProtocol: lease?.peer.protocol,
-      peers, owner, humanHold, record: recorder.status() })
+    return respond(res, 200, { state, reason: recoveryError ?? reason, inFlight: Boolean(flight),
+      lease: Boolean(lease), mcpProtocol: lease?.peer.protocol, peers, owner, humanHold, agentEnabled, record: recorder.status() })
   }
   if (req.method === 'GET' && req.url === '/recordings') return respond(res, 200, await recorder.list())
   if (req.method === 'GET' && req.url.startsWith('/recordings/')) {
@@ -583,13 +596,13 @@ async function control(req, res) {
     case '/record/stop': result = await recorder.stop(); break
     case '/release':
       check(state === 'HUMAN', 'NOT_HUMAN')
-      humanHold = false
+      setHumanHold(false)
       result = { state, humanHold }
       break
     case '/grant': result = await grant(args.peer, args.ttl); break
     case '/takeover':
       if (publicMode && state === 'HUMAN') {
-        humanHold = true
+        setHumanHold(true)
         result = { state, humanHold }
       } else {
         result = await handover('TAKEOVER')
@@ -612,7 +625,7 @@ function listen(handler, host, port) {
 const providerHost = process.env.PROVIDER_IP ??
   (publicMode ? '172.30.241.3' : '172.30.232.2')
 const controlHost = process.env.PROVIDER_CONTROL_IP ?? '172.30.233.2'
-if (!publicMode || process.env.WORKSTATION_BROWSER_MCP === '1') listen(mcp, providerHost, 8080)
+if (!publicMode || agentEnabled) listen(mcp, providerHost, 8080)
 listen(control, controlHost, 8081)
 
 if (publicMode) {

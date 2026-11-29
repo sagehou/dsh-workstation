@@ -213,21 +213,25 @@ type peer struct {
 // response and were missing here, which made the operations page fail to render
 // past the Provider row.
 type browserStatus struct {
-	State     string          `json:"state"`
-	Reason    string          `json:"reason"`
-	InFlight  bool            `json:"inFlight"`
-	Lease     bool            `json:"lease"`
-	Peers     []peer          `json:"peers"`
-	Owner     *browserOwner   `json:"owner,omitempty"`
-	Record    recordingStatus `json:"record"`
-	HumanHold bool            `json:"humanHold"`
-	CSRF      string          `json:"csrf,omitempty"`
+	State        string          `json:"state"`
+	Reason       string          `json:"reason"`
+	InFlight     bool            `json:"inFlight"`
+	Lease        bool            `json:"lease"`
+	Peers        []peer          `json:"peers"`
+	Owner        *browserOwner   `json:"owner,omitempty"`
+	Record       recordingStatus `json:"record"`
+	HumanHold    bool            `json:"humanHold"`
+	AgentEnabled bool            `json:"agentEnabled"`
+	CSRF         string          `json:"csrf,omitempty"`
 }
 
 var providerHTTP = &http.Client{
 	Timeout:       8 * time.Second,
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
+
+// Browser actions may drain a 12-second Agent operation, then return input to Selkies.
+var providerActionHTTP = &http.Client{Timeout: 22 * time.Second, CheckRedirect: providerHTTP.CheckRedirect}
 
 func (g *gateway) providerRequest(ctx context.Context, method, route string, body io.Reader) (*http.Response, error) {
 	controlAddr := g.providerControlAddr
@@ -242,6 +246,9 @@ func (g *gateway) providerRequest(ctx context.Context, method, route string, bod
 	request.Header.Set("Authorization", "Bearer "+g.providerAdmin)
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
+	}
+	if method == http.MethodPost {
+		return providerActionHTTP.Do(request)
 	}
 	return providerHTTP.Do(request)
 }
@@ -261,17 +268,19 @@ func (g *gateway) provider(ctx context.Context, method, route string, body io.Re
 	return nil
 }
 
-func (g *gateway) controlPage(w http.ResponseWriter, r *http.Request) {
+func (g *gateway) browserView(r *http.Request) page {
 	p := page{View: "control", Title: "浏览器控制"}
 	if g.browserEnabled {
 		p.ProviderOK = g.provider(r.Context(), "GET", "/status", nil, &p.Control) == nil
 		if p.ProviderOK {
 			_ = g.provider(r.Context(), "GET", "/recordings", nil, &p.Recordings)
 		}
-		if !p.ProviderOK {
-			p.Error = "浏览器控制服务不可用。"
-		}
 	}
+	return p
+}
+
+func (g *gateway) controlPage(w http.ResponseWriter, r *http.Request) {
+	p := g.browserView(r)
 	if r.URL.Query().Get("failed") == "1" {
 		p.Error = "浏览器未接受此操作。"
 	}

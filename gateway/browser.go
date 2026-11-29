@@ -28,6 +28,10 @@ func (g *gateway) browserState(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if r.URL.Query().Get("format") == "html" {
+		g.renderTemplate(w, r, "browser", g.browserView(r))
+		return
+	}
 	var status browserStatus
 	if err := g.provider(r.Context(), "GET", "/status", nil, &status); err != nil {
 		unavailable(w)
