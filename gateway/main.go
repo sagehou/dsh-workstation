@@ -114,10 +114,12 @@ func run() error {
 		if !errors.Is(err, sql.ErrNoRows) {
 			return errors.New("bootstrap is unavailable")
 		}
-		if len(os.Args) != 3 || !userPattern.MatchString(os.Args[2]) {
-			return errors.New("usage: workstation-gateway bootstrap USER")
+		user := "admin"
+		if len(os.Args) == 3 && userPattern.MatchString(os.Args[2]) {
+			user = os.Args[2]
+		} else if len(os.Args) != 2 {
+			return errors.New("usage: workstation-gateway bootstrap [USER]")
 		}
-		user := os.Args[2]
 		input := bufio.NewScanner(io.LimitReader(os.Stdin, 4096))
 		line := func() string {
 			if !input.Scan() {

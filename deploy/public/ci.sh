@@ -93,8 +93,9 @@ chmod 0444 "$state"/fixture/*.pem
 spki() { openssl x509 -in "$1" -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | openssl base64 -A; }
 export CI_EDGE_SPKI="$(spki "$edge_dir/cert.pem")"
 export CI_FIXTURE_SPKI="$(spki "$state/fixture/cert.pem")"
-# Opt in only for the test stack, with the trusted fixture as its origin.
-export WORKSTATION_BROWSER_MCP=1
+# Pin this test's browser origin to its own fixture. Release checkouts may
+# still need an explicit MCP opt-in.
+if [[ $ci_image_mode == release ]]; then export WORKSTATION_BROWSER_MCP=1; fi
 export BROWSER_TOOL_ORIGINS=https://fixture.test
 export WORKSTATION_CI_STATE="$state/ci-state"
 
@@ -436,6 +437,17 @@ if [[ $console_drill == 1 ]]; then
   check upgrade-failure
   compose exec -T runtime dsh-runtime status | grep -Fx 'Active: 0.2.2-rc.1'
   compose exec -T runtime rm -rf /dsh-home/profiles/drill-gate
+  compose exec -T runtime sh -ec '
+    cd /dsh-home
+    mkdir -p .agents/skills/restore-proof
+    printf "%s\n" "---" "name: restore-proof" "description: Disposable restore fixture." "---" "Before upgrade." > .agents/skills/restore-proof/SKILL.md
+    printf "\n# Compose restore fixture\n" >> profiles/web/cordis.patch.yml
+    if ! grep -q "^[^#[:space:]]" profiles/web/cordis.patch.yml; then
+      printf "[]\n" >> profiles/web/cordis.patch.yml
+    fi
+  '
+  state_paths=(profiles/web/package.json profiles/web/pnpm-lock.yaml profiles/web/cordis.patch.yml .agents/skills/restore-proof/SKILL.md)
+  compose exec -T -w /dsh-home runtime sha256sum "${state_paths[@]}" > "$edge_dir/before.sha256"
   runtime_id="$(compose ps -q runtime)"
   check upgrade
   test "$(compose ps -q runtime)" = "$runtime_id"
@@ -443,4 +455,18 @@ if [[ $console_drill == 1 ]]; then
   check browser
   check sidebar-upgraded
   echo 'Gateway upgraded DSH from 0.2.2-rc.1 to 0.2.2-rc.5 and the installed Browser Bundle served real MCP tools'
+  check browser-handover
+  compose up -d --no-build --force-recreate --wait --wait-timeout 60 gateway
+  check recording-persistence
+  compose exec -T runtime sh -ec '
+    cd /dsh-home
+    test "$(cat .agents/skills/restore-proof/SKILL.md | tail -n 1)" = "Before upgrade."
+    printf "# Changed after upgrade\n" >> profiles/web/cordis.patch.yml
+    rm .agents/skills/restore-proof/SKILL.md
+  '
+  check dsh-restore
+  compose exec -T runtime dsh-runtime status | grep -Fx 'Active: 0.2.2-rc.1'
+  compose exec -T -w /dsh-home runtime sha256sum -c < "$edge_dir/before.sha256"
+  test "$(compose ps -q runtime)" = "$runtime_id"
+  echo 'Runtime restored the recorded version, plugin manifest, lockfile, Cordis configuration and shared Skill in the same container'
 fi

@@ -216,7 +216,7 @@ func readBackups(dir string) []backupEntry {
 		file := entries[i]
 		base, archive := strings.CutSuffix(file.Name(), ".tgz")
 		id, matches := strings.CutPrefix(base, "dsh-home.")
-		if !archive || !matches || file.IsDir() {
+		if !archive || !matches || !backupID.MatchString(id) || !file.Type().IsRegular() {
 			continue
 		}
 		entry := backupEntry{ID: id}
@@ -226,8 +226,7 @@ func readBackups(dir string) []backupEntry {
 		}
 		// The recorded DSH version lives in the manifest; a missing or unreadable
 		// one leaves the field empty rather than failing the whole list.
-		if raw, err := os.ReadFile(filepath.Join(dir, base+".json")); err == nil {
-			entry.HasManifest = true
+		if manifestFile, err := os.OpenFile(filepath.Join(dir, base+".json"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0); err == nil {
 			var manifest struct {
 				DSH struct {
 					Active string `json:"active"`
@@ -235,7 +234,9 @@ func readBackups(dir string) []backupEntry {
 				DSHVersion string `json:"dshVersion"`
 				Version    string `json:"version"`
 			}
-			if json.Unmarshal(raw, &manifest) == nil {
+			info, statErr := manifestFile.Stat()
+			if statErr == nil && info.Mode().IsRegular() && json.NewDecoder(io.LimitReader(manifestFile, 1<<20)).Decode(&manifest) == nil {
+				entry.HasManifest = true
 				entry.Version = manifest.DSH.Active
 				if entry.Version == "" {
 					entry.Version = manifest.DSHVersion
@@ -244,6 +245,7 @@ func readBackups(dir string) []backupEntry {
 					entry.Version = manifest.Version
 				}
 			}
+			manifestFile.Close()
 		}
 		out = append(out, entry)
 	}
@@ -277,6 +279,7 @@ func backupView(s session) page {
 		Title:   "备份",
 		Recent:  stepped(s),
 		Backups: readBackups(os.Getenv("WORKSTATION_BACKUP_DIR")),
+		Restore: readRestoreStatus(),
 	}
 }
 
@@ -319,7 +322,7 @@ func (g *gateway) runtimeAction(r *http.Request, action string, args map[string]
 	if err := json.NewDecoder(io.LimitReader(response.Body, 128<<10)).Decode(&out); err != nil {
 		return nil, errors.New("maintenance returned an unreadable response")
 	}
-	if response.StatusCode != http.StatusOK && (action != "upgrade" || response.StatusCode != http.StatusAccepted) {
+	if response.StatusCode != http.StatusOK && ((action != "upgrade" && action != "restore") || response.StatusCode != http.StatusAccepted) {
 		if message, ok := out["error"].(string); ok {
 			return nil, errors.New(message)
 		}
@@ -417,10 +420,14 @@ func (g *gateway) fetchInventory(r *http.Request, page *page) {
 	if result, err := g.runtimeAction(r, "versions", map[string]any{}); err == nil {
 		stdout, _ := result["stdout"].(string)
 		var list []string
-		if json.Unmarshal([]byte(stdout), &list) == nil {
+		if ok, _ := result["ok"].(bool); !ok || json.Unmarshal([]byte(stdout), &list) != nil {
+			page.Versions.Error = "cannot read official npm versions"
+		} else {
 			// Newest last from npm; the page shows newest first.
 			for i := len(list) - 1; i >= 0; i-- {
-				page.Versions.Values = append(page.Versions.Values, list[i])
+				if len(list[i]) <= 96 && runtimeVersion.MatchString(list[i]) {
+					page.Versions.Values = append(page.Versions.Values, list[i])
+				}
 			}
 		}
 	} else {

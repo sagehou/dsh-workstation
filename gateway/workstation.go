@@ -204,6 +204,7 @@ func (g *gateway) openBrowser(w http.ResponseWriter, r *http.Request) {
 type peer struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
+	Title string `json:"title"`
 	Tab   bool   `json:"tab"`
 }
 
@@ -212,11 +213,16 @@ type peer struct {
 // response and were missing here, which made the operations page fail to render
 // past the Provider row.
 type browserStatus struct {
-	State    string `json:"state"`
-	Reason   string `json:"reason"`
-	InFlight bool   `json:"inFlight"`
-	Lease    bool   `json:"lease"`
-	Peers    []peer `json:"peers"`
+	State        string          `json:"state"`
+	Reason       string          `json:"reason"`
+	InFlight     bool            `json:"inFlight"`
+	Lease        bool            `json:"lease"`
+	Peers        []peer          `json:"peers"`
+	Owner        *browserOwner   `json:"owner,omitempty"`
+	Record       recordingStatus `json:"record"`
+	HumanHold    bool            `json:"humanHold"`
+	AgentEnabled bool            `json:"agentEnabled"`
+	CSRF         string          `json:"csrf,omitempty"`
 }
 
 var providerHTTP = &http.Client{
@@ -224,7 +230,10 @@ var providerHTTP = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
-func (g *gateway) provider(ctx context.Context, method, route string, body io.Reader, result any) error {
+// Browser actions may drain a 12-second Agent operation, then return input to Selkies.
+var providerActionHTTP = &http.Client{Timeout: 22 * time.Second, CheckRedirect: providerHTTP.CheckRedirect}
+
+func (g *gateway) providerRequest(ctx context.Context, method, route string, body io.Reader) (*http.Response, error) {
 	controlAddr := g.providerControlAddr
 	if controlAddr == "" {
 		controlAddr = providerLoopback
@@ -232,39 +241,56 @@ func (g *gateway) provider(ctx context.Context, method, route string, body io.Re
 	request, err := http.NewRequestWithContext(ctx, method,
 		"http://"+controlAddr+route, body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	request.Header.Set("Authorization", "Bearer "+g.providerAdmin)
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
-	response, err := providerHTTP.Do(request)
+	if method == http.MethodPost {
+		return providerActionHTTP.Do(request)
+	}
+	return providerHTTP.Do(request)
+}
+
+func (g *gateway) provider(ctx context.Context, method, route string, body io.Reader, result any) error {
+	response, err := g.providerRequest(ctx, method, route, body)
 	if err != nil {
 		return err
 	}
 	defer response.Body.Close()
-	if response.StatusCode != 200 {
+	if response.StatusCode != http.StatusOK {
 		return errors.New("provider rejected request")
 	}
 	if result != nil {
-		return json.NewDecoder(io.LimitReader(response.Body, 16<<10)).Decode(result)
+		return json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(result)
 	}
 	return nil
 }
-func (g *gateway) controlPage(w http.ResponseWriter, r *http.Request) {
+
+func (g *gateway) browserView(r *http.Request) page {
 	p := page{View: "control", Title: "浏览器控制"}
 	if g.browserEnabled {
 		p.ProviderOK = g.provider(r.Context(), "GET", "/status", nil, &p.Control) == nil
-		if !p.ProviderOK {
-			p.Error = "浏览器控制服务不可用。"
+		if p.ProviderOK {
+			_ = g.provider(r.Context(), "GET", "/recordings", nil, &p.Recordings)
 		}
 	}
+	return p
+}
+
+func (g *gateway) controlPage(w http.ResponseWriter, r *http.Request) {
+	p := g.browserView(r)
 	if r.URL.Query().Get("failed") == "1" {
 		p.Error = "浏览器未接受此操作。"
 	}
 	g.render(w, r, p)
 }
 func (g *gateway) controlAction(w http.ResponseWriter, r *http.Request) {
+	if !g.browserEnabled {
+		http.NotFound(w, r)
+		return
+	}
 	action := r.PostForm.Get("action")
 	var args any = struct{}{}
 	switch action {
@@ -276,18 +302,18 @@ func (g *gateway) controlAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		args = map[string]any{"peer": id, "ttl": ttl}
-	case "recover", "takeover":
+	case "recover", "takeover", "release", "record/start", "record/stop":
 	default:
 		http.NotFound(w, r)
 		return
 	}
 	body, _ := json.Marshal(args)
-	location := "/_auth/control"
+	location := "/mgmt/browser"
 	if err := g.provider(r.Context(), "POST", "/"+action, strings.NewReader(string(body)), nil); err != nil {
 		location += "?failed=1"
-		g.failure(r, "browser_"+action+"_denied")
+		g.failure(r, "browser_"+strings.ReplaceAll(action, "/", "_")+"_denied")
 	} else {
-		g.failure(r, "browser_"+action)
+		g.failure(r, "browser_"+strings.ReplaceAll(action, "/", "_"))
 	}
 	http.Redirect(w, r, location, http.StatusSeeOther)
 }

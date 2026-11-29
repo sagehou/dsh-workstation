@@ -240,14 +240,14 @@ pass restore 'the restore kept the pnpm store, installed versions and audit log'
 # Backups are written read-only, so tampering means granting write access
 # first. That is also why a real archive cannot be edited by accident.
 in_image '
-  cp /backup/dsh-home.'"$backup_id"'.tgz /backup/dsh-home.tampered.tgz
-  chmod u+w /backup/dsh-home.tampered.tgz
-  printf x >> /backup/dsh-home.tampered.tgz
-  cp /backup/dsh-home.'"$backup_id"'.json /backup/dsh-home.tampered.json
+  cp /backup/dsh-home.'"$backup_id"'.tgz /backup/dsh-home.20261128T120000Z.000000000001.tgz
+  chmod u+w /backup/dsh-home.20261128T120000Z.000000000001.tgz
+  printf x >> /backup/dsh-home.20261128T120000Z.000000000001.tgz
+  cp /backup/dsh-home.'"$backup_id"'.json /backup/dsh-home.20261128T120000Z.000000000001.json
 '
-tool restore tampered >/tmp/tampered.log 2>&1 && fail refuse 'a tampered archive was restored'
+tool restore 20261128T120000Z.000000000001 >/tmp/tampered.log 2>&1 && fail refuse 'a tampered archive was restored'
 grep -q 'failed verification' /tmp/tampered.log || fail refuse "unexpected refusal: $(cat /tmp/tampered.log)"
-tool restore does-not-exist >/tmp/missing.log 2>&1 && fail refuse 'an unknown backup id was accepted'
+tool restore 20261128T120000Z.000000000002 >/tmp/missing.log 2>&1 && fail refuse 'an unknown backup id was accepted'
 grep -q 'no backup archive' /tmp/missing.log || fail refuse "unexpected refusal: $(cat /tmp/missing.log)"
 pass refuse 'a tampered archive and an unknown backup id were both refused'
 

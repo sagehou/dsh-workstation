@@ -37,7 +37,7 @@ services:
       # Non-input WebSockets go to Selkies over the workstation network.
       GATEWAY_BROWSER_DIRECT: http://browser:3000
       WORKSTATION_PROVIDER: "1"
-      WORKSTATION_BROWSER_MCP: ${WORKSTATION_BROWSER_MCP:-0}
+      WORKSTATION_BROWSER_MCP: ${WORKSTATION_BROWSER_MCP:-1}
       PROVIDER_IP: ${WORKSTATION_PROVIDER_IP:-172.30.241.3}
       PROVIDER_CONTROL_IP: 127.0.0.1
       PROVIDER_GATE_URL: http://127.0.0.1:8082
@@ -106,7 +106,7 @@ services:
       DSH_PUBLIC_ORIGIN: https://${WORKSTATION_DOMAIN:?set WORKSTATION_DOMAIN}
       WORKSTATION_INTERNAL_TLS: "1"
       WORKSTATION_BROWSER_UI: "1"
-      WORKSTATION_BROWSER_MCP: ${WORKSTATION_BROWSER_MCP:-0}
+      WORKSTATION_BROWSER_MCP: ${WORKSTATION_BROWSER_MCP:-1}
       # Gateway uses this listener for inventory, backup and archive validation.
       MAINTENANCE_ADDR: 0.0.0.0:8099
       MAINTENANCE_SECRET: /run/secrets/maintenance

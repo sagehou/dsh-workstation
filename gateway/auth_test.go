@@ -87,7 +87,7 @@ func TestTwoStepLoginAndReplay(t *testing.T) {
 	if csrf == nil {
 		t.Fatal("no login CSRF cookie")
 	}
-	values := url.Values{"csrf": {csrf.Value}, "username": {"operator"}, "password": {"ci-only password"}}
+	values := url.Values{"csrf": {csrf.Value}, "password": {"ci-only password"}}
 	r := req(g, "POST", "/_auth/password", values, csrf)
 	r.Header.Set("Origin", "https://foreign.test")
 	response(t, request(g, r), 403)
@@ -136,7 +136,7 @@ func TestTwoStepLoginAndReplay(t *testing.T) {
 func TestForwardAuthAndRevocation(t *testing.T) {
 	g, codes, _ := newTestGateway(t)
 	csrf := named(request(g, req(g, "GET", "/_auth/login", nil)), csrfCookie)
-	password := url.Values{"csrf": {csrf.Value}, "username": {"operator"}, "password": {"ci-only password"}}
+	password := url.Values{"csrf": {csrf.Value}, "password": {"ci-only password"}}
 	pre := named(request(g, req(g, "POST", "/_auth/password", password, csrf)), preCookie)
 	form := url.Values{"csrf": {csrf.Value}, "code": {codes[0]}}
 	finish := request(g, req(g, "POST", "/_auth/recovery", form, csrf, pre))

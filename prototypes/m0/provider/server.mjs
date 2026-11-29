@@ -1,18 +1,22 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { existsSync, rmSync, writeFileSync } from 'node:fs'
 import { readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import { setTimeout as delay } from 'node:timers/promises'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js'
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js'
 import { chromium } from 'playwright'
 import { z } from 'zod'
+import { recordings, webOrigin } from './recordings.mjs'
 
 const [master, controller, sentinel, admin] = await Promise.all(
   ['m0_master', 'm0_controller', 'm0_sentinel', 'm0_admin'].map(name => readFile('/run/secrets/' + name, 'utf8')),
 )
 const publicMode = process.env.WORKSTATION_PROVIDER === '1'
+const agentEnabled = publicMode && process.env.WORKSTATION_BROWSER_MCP === '1'
 const enroll = publicMode ? (await readFile('/run/secrets/browser_enroll', 'utf8')).trim() : ''
 if (publicMode && !/^[0-9a-f]{64}$/.test(enroll)) throw Error('Invalid workstation MCP admission key')
 // The allowlist is optional. `BROWSER_TOOL_ORIGINS` names origins the Agent may
@@ -45,6 +49,7 @@ const gateControl = publicMode ? (await readFile('/run/secrets/gate_control', 'u
 if (publicMode && !/^[0-9a-f]{64}$/.test(gateControl)) throw Error('Invalid gate control credential')
 const fixture = 'http://witness:8081/'
 const fencePath = '/state/browser-fence'
+const holdPath = '/state/browser-human-hold'
 const boot = randomUUID()
 const digest = text => createHash('sha256').update(text ?? '').digest('hex')
 const tickets = new Map()
@@ -52,6 +57,16 @@ const usedTickets = new Map()
 const webTicketLifetime = 5 * 60_000
 let state = 'DISCONNECTED', reason = 'BOOT', nextGeneration = 0
 let browser, browserId, page, lease, expiry, flight, recovering
+let humanHold = publicMode && existsSync(holdPath)
+let recoveryError
+
+function setHumanHold(held) {
+  if (humanHold === held) return
+  // Persist the operator's choice before another request can acquire a lease.
+  if (held) writeFileSync(holdPath, '', { mode: 0o600 })
+  else rmSync(holdPath, { force: true })
+  humanHold = held
+}
 
 class Denied extends Error {
   constructor(code, status = 409) {
@@ -105,6 +120,7 @@ async function input(locked) {
 function fault(code) {
   state = 'DISCONNECTED'
   reason = code
+  recoveryError = undefined
   lease = undefined
   clearTimeout(expiry)
 }
@@ -128,20 +144,10 @@ async function recover() {
       attached.on('disconnected', () => {
         if (browser === attached) fault('BROWSER_LOST')
       })
-      // Chromium exits when its last tab closes, which would tear down the shared
-      // profile mid-task and force a full reconnect (#29). Chromium has no
-      // --keep-alive flag, so the context is watched instead: the moment the last
-      // page goes, a blank one is opened to hold the process open.
-      // Recording (#31). The operator's actions are captured by a script injected
-      // into every document; Agent actions are recorded on this side, where the
-      // tool name and generation are known. Both land in one JSONL file so the
-      // timeline can be read in order.
-      try {
-        await installRecorder(attached)
-      } catch (error) {
-        // Recording is an audit aid. A browser that cannot record is still a
-        // browser, so this must not take the attachment down.
-        console.warn('Recorder install failed:', error?.message ?? error)
+      for (const context of attached.contexts()) {
+        const install = page => recorder.attach(page, recorderSource).catch(() => {})
+        await Promise.all(context.pages().map(install))
+        context.on('page', install)
       }
 
       // Chromium exits when its last tab closes, which tears down the shared
@@ -196,105 +202,19 @@ async function recover() {
     check(browser.isConnected(), 'BROWSER_LOST')
     state = 'HUMAN'
     reason = 'RECOVERED'
+    recoveryError = undefined
     return { state, browser: info.Browser, protocol: info['Protocol-Version'] }
+  } catch (error) {
+    recoveryError = error instanceof Denied ? error.message : undefined
+    throw error
   } finally {
     recovering = false
   }
 }
-// --- Recording (#31) -------------------------------------------------------
-//
-// Two streams, one file:
-//   - human: DOM events from recorder.js, injected into every document
-//   - agent: tool calls recorded in `browserAction`
-//
-// The split matters because the two sides see different things. The page cannot
-// tell a CDP click from a real one except through `isTrusted`, and the Provider
-// cannot see what the operator typed. Each records what it alone knows.
-const RECORD_DIR = process.env.WORKSTATION_RECORD_DIR ?? '/state/recordings'
-// Off unless asked for. The recorder is the only part of this process that talks
-// to page internals, and a failure there must never be the reason an attachment
-// fails — the attachment is what every browser tool depends on. A deployment that
-// wants the timeline sets WORKSTATION_RECORD=1.
-const RECORD_ENABLED = process.env.WORKSTATION_RECORD === '1'
-const RECORDER_SOURCE = await readFile(new URL('./recorder.js', import.meta.url), 'utf8').catch(() => '')
-
-let recordStream
-let recordFile
-
-async function recordSink () {
-  if (recordStream !== undefined) return recordStream
-  const { mkdirSync, createWriteStream } = await import('node:fs')
-  // Synchronous on purpose: this runs once, before the first write, and the
-  // async form returned a promise whose rejection was invisible here.
-  mkdirSync(RECORD_DIR, { recursive: true })
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-  recordFile = `${RECORD_DIR}/session-${stamp}.jsonl`
-  recordStream = createWriteStream(recordFile, { flags: 'a' })
-  recordStream.on('error', error => console.warn('Recording stream error:', error.message))
-  return recordStream
-}
-
-// Recording is on by default (#31), but an operator may want a clean file for one
-// task, so the state is explicit and exposed to the UI.
-let recordActive = RECORD_ENABLED
-function recordStatus () {
-  return { active: recordActive, file: recordFile ?? null, dir: RECORD_DIR }
-}
-
-// Serialised writes: two events in the same millisecond would otherwise interleave
-// inside a line and produce a file no reader can parse.
-let recordQueue = Promise.resolve()
-function record (entry) {
-  if (!recordActive) return
-  recordQueue = recordQueue.then(async () => {
-    try {
-      const stream = await recordSink()
-      stream.write(JSON.stringify(entry) + '\n')
-    } catch (error) {
-      console.warn('Recording write failed:', error?.message ?? error)
-    }
-  })
-}
-
-// `connectOverCDP` returns a browser whose contexts are *real* Chrome contexts, not
-// Playwright-created ones: `addInitScript` and `exposeBinding` are only available
-// on a browser Playwright launched itself, and calling them here threw
-// ATTACH_FAILED and took the whole attachment down with it.
-//
-// The CDP equivalents are what octop-browser uses (`recorder.py:172`):
-// Page.addScriptToEvaluateOnNewDocument runs the script before any page script in
-// every new document, and Runtime.addBinding gives the page a function to call.
-// Both are sent through the same CDP session Playwright already owns.
-async function installRecorder (attached) {
-  if (!RECORD_ENABLED || RECORDER_SOURCE === '') return
-  for (const context of attached.contexts()) {
-    for (const page of context.pages()) {
-      await installOnPage(page).catch(error => {
-        // One page that refuses must not stop the others, and recording is an aid:
-        // a browser that cannot record is still a browser.
-        console.warn('Recorder install failed for a page:', error?.message ?? error)
-      })
-    }
-    // New documents get the script before their own code runs.
-    context.on('page', page => { void installOnPage(page).catch(() => {}) })
-  }
-  record({ source: 'recorder', event: 'installed', at: Date.now(), file: recordFile })
-}
-
-async function installOnPage (page) {
-  const session = await page.context().newCDPSession(page)
-  await session.send('Runtime.enable')
-  await session.send('Page.enable')
-  await session.send('Runtime.addBinding', { name: '__workstationRecord' })
-  await session.send('Page.addScriptToEvaluateOnNewDocument', { source: RECORDER_SOURCE })
-  // Documents already loaded never saw the init script.
-  await session.send('Runtime.evaluate', { expression: RECORDER_SOURCE, returnByValue: true })
-  session.on('Runtime.bindingCalled', event => {
-    if (event.name !== '__workstationRecord') return
-    let parsed
-    try { parsed = JSON.parse(event.payload) } catch { return }
-    record({ source: 'human', receivedAt: Date.now(), ...parsed })
-  })
+const recorderSource = await readFile(new URL('./recorder.js', import.meta.url), 'utf8')
+const recorder = recordings(process.env.WORKSTATION_RECORD_DIR ?? '/state/recordings', () => state === 'HUMAN')
+if (process.env.WORKSTATION_RECORD === '1') {
+  await recorder.start().catch(() => console.warn('Could not start recording'))
 }
 
 const liveBinding = binding => binding && binding.browserId === browserId && !binding.page.isClosed()
@@ -305,51 +225,39 @@ const liveBinding = binding => binding && binding.browserId === browserId && !bi
 // match (full URL, page content) would bind to a stale tab after a navigation and
 // then act on the wrong page, which is worse than opening a new one. Returning
 // `undefined` is the safe answer.
-function matchTab (pages, intent) {
-  if (!intent) return undefined
-  const want = String(intent).trim().toLowerCase()
-  if (want === '') return undefined
-  let wantHost
-  try {
-    // Accept a bare host, a URL, or a title fragment.
-    wantHost = new URL(want.includes('://') ? want : 'https://' + want).hostname.replace(/^www\./, '')
-  } catch { wantHost = undefined }
+async function matchTab(pages, intent) {
+  const want = intent?.trim().toLowerCase()
+  if (!want) return
+  let host
+  try { host = new URL(want.includes('://') ? want : 'https://' + want).hostname.replace(/^www\./, '') } catch {}
   for (const page of pages) {
-    let pageHost
-    try { pageHost = new URL(page.url()).hostname.replace(/^www\./, '') } catch { pageHost = '' }
-    if (wantHost && pageHost && (pageHost === wantHost || pageHost.endsWith('.' + wantHost))) return page
-    // A title fragment covers "the tab I am already reading about X".
-    if (pageHost === '' || !wantHost) continue
-    const title = (() => { try { return page.url() } catch { return '' } })()
-    if (title.toLowerCase().includes(want)) return page
+    const origin = webOrigin(page.url())
+    if (!origin) continue
+    const pageHost = new URL(origin).hostname.replace(/^www\./, '')
+    if (host && (pageHost === host || pageHost.endsWith('.' + host))) return page
   }
-  return undefined
+  const tabs = pages.filter(page => webOrigin(page.url()))
+  const lookUp = Promise.all(tabs.map(async tab => {
+    const title = await tab.title().catch(() => '')
+    return title.toLowerCase().includes(want) ? tab : undefined
+  }))
+  return (await Promise.race([lookUp, delay(750, [])])).find(Boolean)
 }
 
 async function bindTab(peer, intent) {
-  if (peer.binding) return peer.binding
+  if (liveBinding(peer.binding)) {
+    await peer.binding.page.bringToFront()
+    return peer.binding
+  }
   const id = browserId
-  // Agent-first (#29): the Agent drives a real page, not the M0 fixture.
-  //
-  // Binding is by intent, not by position. Taking `pages[0]` meant the Agent drove
-  // whichever tab happened to be first in the list, which is rarely the one the
-  // operator is looking at and never related to the task. The rule now:
-  //
-  //   the call carries a target (a URL host or a page title fragment) and a live
-  //   tab matches it  -> bind that tab, so a follow-up continues where it started
-  //   no target, or nothing matches -> open a fresh tab and bind that
-  //
-  // Leave other sessions' tabs available for their next grant.
   const context = browser.contexts()[0]
-  const reserved = new Set([...tickets.values()].map(other => other.binding?.page))
+  const reserved = new Set([...tickets.values()].filter(other => liveBinding(other.binding)).map(other => other.binding.page))
   const pages = context.pages().filter(page => !page.isClosed() && !reserved.has(page))
-  const tab = matchTab(pages, intent) ?? await context.newPage()
-  // The Agent's tab has to be the one on the shared desktop: a binding that is
-  // not foregrounded would take input without the Agent or the operator being
-  // able to see what it is driving.
+  const tab = await matchTab(pages, intent) ?? await context.newPage()
   await tab.bringToFront()
   check(state === 'HANDOVER' && browserId === id && browser.isConnected() && peer.stream, 'OWNER_LOST_DURING_GRANT')
   const onClose = () => {
+    if (peer.binding?.page === tab) peer.binding = undefined
     if (state === 'AGENT' && lease?.peer === peer) void handover('TAB_CLOSED').catch(() => {})
   }
   peer.binding = { browserId: id, page: tab, onClose }
@@ -363,7 +271,7 @@ async function grant(peerId, ttl, { automatic = false, intent } = {}) {
   check(peer?.stream, 'NO_LIVE_MCP_CONNECTION')
   check(Number.isSafeInteger(ttl) && ttl >= 500 && ttl <= 120_000, 'BAD_TTL', 400)
   check(state === 'HUMAN', 'NOT_HUMAN')
-  if (peer.binding) check(liveBinding(peer.binding), 'TAB_UNAVAILABLE')
+  check(!automatic || !humanHold, 'HUMAN_CONTROL')
   state = 'HANDOVER'
   try {
     await input(true)
@@ -374,6 +282,7 @@ async function grant(peerId, ttl, { automatic = false, intent } = {}) {
     check(state === 'HANDOVER' && browser.isConnected() && peer.stream, 'OWNER_LOST_DURING_GRANT')
     check(liveBinding(binding), 'TAB_UNAVAILABLE')
     const generation = boot + ':' + ++nextGeneration
+    setHumanHold(false)
     lease = { peer, binding, generation, automatic, expires: performance.now() + ttl }
     state = 'AGENT'
     reason = 'GRANTED'
@@ -386,6 +295,7 @@ async function grant(peerId, ttl, { automatic = false, intent } = {}) {
 }
 async function handover(cause) {
   check(state === 'AGENT', 'NO_AGENT')
+  if (publicMode && cause === 'TAKEOVER') setHumanHold(true)
   state = 'HANDOVER'
   reason = cause
   clearTimeout(expiry)
@@ -446,7 +356,6 @@ async function mark(peer, args) {
     if (await work !== 'done') throw new Error('marker not confirmed')
     return toolResult('M0_OK')
   } catch {
-    recordOutcome('ACTION_UNCERTAIN')
     fault('ACTION_UNCERTAIN')
     return toolResult('ACTION_UNCERTAIN')
   } finally {
@@ -502,17 +411,7 @@ async function browserAction(peer, args, operation) {
     lease.expires = performance.now() + AUTO_LEASE_MS
     armExpiry(AUTO_LEASE_MS)
   }
-  // Recorded before the work, so a call that fails still appears in the timeline
-  // with the reason. An audit that only shows successes cannot explain a break.
-  const startedAt = Date.now()
-  const recordOutcome = outcome => record({
-    source: 'agent',
-    at: startedAt,
-    event: operation,
-    generation: args.generation,
-    args: operation === 'navigate' ? { url: args.url } : operation === 'click' ? { role: args.role, name: args.name } : {},
-    outcome,
-  })
+  const record = recorder.capture()
   const work = (async () => {
     if (operation === 'navigate') await tab.goto(target, { waitUntil: 'domcontentloaded', timeout: 10_000 })
     if (operation === 'click') {
@@ -520,28 +419,31 @@ async function browserAction(peer, args, operation) {
       await match.click({ timeout: 4_000 })
     }
     if (!allowed(tab.url())) return toolResult('ORIGIN_NOT_ALLOWED')
-    if (operation !== 'read') { recordOutcome('OK'); return textResult('OK') }
-    // Browser-side constants only; no model-supplied JavaScript.
+    if (operation !== 'read') return textResult('OK')
     const visible = await tab.evaluate(() => (document.body?.innerText ?? '').slice(0, 8000))
-    const ok = allowed(tab.url())
-    // The text itself is not stored: a recording is a timeline, not a transcript,
-    // and page content is where credentials end up.
-    recordOutcome(ok ? 'OK' : 'ORIGIN_NOT_ALLOWED')
-    return ok ? textResult(visible) : toolResult('ORIGIN_NOT_ALLOWED')
+    return allowed(tab.url()) ? textResult(visible) : toolResult('ORIGIN_NOT_ALLOWED')
   })()
-  flight = work
   let timer
+  // A takeover waits on the same deadline. An uncertain action keeps the
+  // persisted fence in place until a new Chromium process is available.
+  flight = Promise.race([work, new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error('browser timeout')), 12_000)
+  })])
+  let outcome = 'ACTION_UNCERTAIN'
   try {
-    return await Promise.race([work, new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error('browser timeout')), 12_000)
-    })])
+    const result = await flight
+    outcome = result.isError ? result.content[0].text : 'OK'
+    return result
   } catch {
-    recordOutcome('ACTION_UNCERTAIN')
-    fault('ACTION_UNCERTAIN')
-    return toolResult('ACTION_UNCERTAIN')
+    fault(outcome)
+    return toolResult(outcome)
   } finally {
     clearTimeout(timer)
     flight = undefined
+    record({
+      source: 'agent', event: operation, generation: args.generation, sessionId: peer.label,
+      origin: webOrigin(target), role: operation === 'click' ? args.role : undefined, outcome,
+    })
   }
 }
 function publicTools(server, peer) {
@@ -568,8 +470,18 @@ async function json(req) {
   try { return JSON.parse(body) } catch { throw new Denied('BAD_JSON', 400) }
 }
 async function mcp(req, res) {
-  check(req.url === '/mcp' && !req.headers.origin, 'NOT_FOUND', 404)
+  check(!req.headers.origin, 'NOT_FOUND', 404)
   const key = digest(req.headers.authorization)
+  if (publicMode && req.method === 'POST' && req.url === '/mcp/session-title') {
+    const peer = tickets.get(key)
+    check(peer?.stream, 'MCP_CREDENTIAL_REVOKED', 401)
+    const { title } = await json(req) ?? {}
+    check(typeof title === 'string' && title.length <= 256, 'BAD_TITLE', 400)
+    check(tickets.get(key) === peer && peer.stream, 'MCP_CREDENTIAL_REVOKED', 401)
+    peer.title = title.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, ' ').trim()
+    return respond(res, 200, { ok: true })
+  }
+  check(req.url === '/mcp', 'NOT_FOUND', 404)
   const body = req.method === 'POST' ? await json(req) : undefined
   if (publicMode) cleanTickets()
   let peer = tickets.get(key)
@@ -602,6 +514,7 @@ async function mcp(req, res) {
         : 'Get this session’s active lease generation before using browser tools.',
       inputSchema: publicMode ? { intent: z.string().max(200).optional() } : {},
     }, async ({ intent } = {}) => {
+      if (publicMode && state === 'HUMAN' && humanHold) return toolResult('HUMAN_CONTROL')
       if (publicMode && state === 'HUMAN' && !lease) {
         try {
           await grant(peer.id, AUTO_LEASE_MS, { automatic: true, intent })
@@ -643,8 +556,17 @@ async function control(req, res) {
   check(timingSafeEqual(want, Buffer.from(digest(req.headers.authorization), 'hex')), 'UNAUTHORIZED', 401)
   if (req.method === 'GET' && req.url === '/status') {
     const peers = publicMode ? [...tickets.values()].filter(peer => peer.label && peer.stream)
-      .map(peer => ({ id: peer.id, label: peer.label, tab: Boolean(liveBinding(peer.binding)) })) : undefined
-    return respond(res, 200, { state, reason, inFlight: Boolean(flight), lease: Boolean(lease), mcpProtocol: lease?.peer.protocol, peers, record: recordStatus() })
+      .map(peer => ({ id: peer.id, label: peer.label, title: peer.title, tab: Boolean(liveBinding(peer.binding)) })) : undefined
+    const owner = lease?.peer.label ? { sessionId: lease.peer.label, title: lease.peer.title, generation: lease.generation } : undefined
+    return respond(res, 200, { state, reason: recoveryError ?? reason, inFlight: Boolean(flight),
+      lease: Boolean(lease), mcpProtocol: lease?.peer.protocol, peers, owner, humanHold, agentEnabled, record: recorder.status() })
+  }
+  if (req.method === 'GET' && req.url === '/recordings') return respond(res, 200, await recorder.list())
+  if (req.method === 'GET' && req.url.startsWith('/recordings/')) {
+    const file = await recorder.open(req.url.slice('/recordings/'.length))
+    check(file, 'NOT_FOUND', 404)
+    res.setHeader('Content-Type', 'application/x-ndjson')
+    return await pipeline(file, res)
   }
   check(req.method === 'POST', 'NOT_FOUND', 404)
   const args = await json(req)
@@ -668,18 +590,24 @@ async function control(req, res) {
       break
     }
     case '/record/start':
-      recordActive = true
-      await recordSink().catch(() => {})
-      record({ source: 'recorder', event: 'started', at: Date.now(), file: recordFile })
-      result = recordStatus()
+      check(state === 'HUMAN' || state === 'AGENT', 'BROWSER_UNAVAILABLE')
+      result = await recorder.start()
       break
-    case '/record/stop':
-      record({ source: 'recorder', event: 'stopped', at: Date.now(), file: recordFile })
-      recordActive = false
-      result = recordStatus()
+    case '/record/stop': result = await recorder.stop(); break
+    case '/release':
+      check(state === 'HUMAN', 'NOT_HUMAN')
+      setHumanHold(false)
+      result = { state, humanHold }
       break
     case '/grant': result = await grant(args.peer, args.ttl); break
-    case '/takeover': result = await handover('TAKEOVER'); break
+    case '/takeover':
+      if (publicMode && state === 'HUMAN') {
+        setHumanHold(true)
+        result = { state, humanHold }
+      } else {
+        result = await handover('TAKEOVER')
+      }
+      break
     default: throw new Denied('NOT_FOUND', 404)
   }
   respond(res, 200, result)
@@ -697,7 +625,7 @@ function listen(handler, host, port) {
 const providerHost = process.env.PROVIDER_IP ??
   (publicMode ? '172.30.241.3' : '172.30.232.2')
 const controlHost = process.env.PROVIDER_CONTROL_IP ?? '172.30.233.2'
-if (!publicMode || process.env.WORKSTATION_BROWSER_MCP === '1') listen(mcp, providerHost, 8080)
+if (!publicMode || agentEnabled) listen(mcp, providerHost, 8080)
 listen(control, controlHost, 8081)
 
 if (publicMode) {

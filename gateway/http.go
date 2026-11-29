@@ -326,6 +326,10 @@ func (g *gateway) public(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
 		_, _ = w.Write(styleCSS)
 		return
+	case "GET /_auth/browser-pane.css":
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		_, _ = w.Write(browserPaneCSS)
+		return
 	case "GET /_auth/passkey.js":
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		_, _ = w.Write(passkeyJS)
@@ -337,7 +341,7 @@ func (g *gateway) public(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Passive polling must not extend an otherwise idle session.
-	s, err := g.loadSession(r, route != "GET /mgmt/upgrade-status" && route != "GET /_auth/browser-available")
+	s, err := g.loadSession(r, route != "GET /mgmt/upgrade-status" && route != "GET /_auth/browser-available" && route != "GET /_auth/control/state" && route != "GET /mgmt/restore-status")
 	if errors.Is(err, sql.ErrNoRows) {
 		if document(r, r.Method, r.URL.RequestURI()) {
 			http.Redirect(w, r, nextURL("/_auth/login", r.URL.RequestURI()), 303)
@@ -361,43 +365,10 @@ func (g *gateway) public(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
-	case "POST /_auth/control/record":
-		// Start/stop the browser recording (#31). The action is a fixed enum so a
-		// caller cannot reach an arbitrary Provider route through this endpoint.
-		action := r.PostForm.Get("action")
-		if action != "start" && action != "stop" {
-			http.Error(w, "invalid recording action", http.StatusBadRequest)
-			return
-		}
-		if err := g.provider(r.Context(), "POST", "/record/"+action, strings.NewReader("{}"), nil); err != nil {
-			g.failure(r, "browser_record_denied")
-			http.Error(w, "recording refused", http.StatusConflict)
-			return
-		}
-		g.failure(r, "browser_record_"+action)
-		writeJSON(w, map[string]string{"recording": action})
-	case "POST /_auth/control/takeover":
-		// JSON counterpart of the control page's takeover button, for the sidebar
-		// plugin (#29). CSRF is already enforced by `csrf(r)` above for every POST,
-		// so this cannot be driven from another origin.
-		if err := g.provider(r.Context(), "POST", "/takeover", strings.NewReader("{}"), nil); err != nil {
-			g.failure(r, "browser_takeover_denied")
-			http.Error(w, "takeover refused", http.StatusConflict)
-			return
-		}
-		g.failure(r, "browser_takeover")
-		writeJSON(w, map[string]string{"state": "HUMAN"})
+	case "POST /_auth/control/record", "POST /_auth/control/takeover", "POST /_auth/control/release":
+		g.sidebarAction(w, r)
 	case "GET /_auth/control/state":
-		// Read-only JSON for the Sidebar plugin (#29): it polls this to open the
-		// browser tab when the Agent takes the lease. Session-authenticated like
-		// every other /_auth/ route; the Provider credential never leaves this
-		// process.
-		var status browserStatus
-		if err := g.provider(r.Context(), "GET", "/status", nil, &status); err != nil {
-			unavailable(w)
-			return
-		}
-		writeJSON(w, status)
+		g.browserState(w, r)
 	case "POST /_auth/control":
 		g.controlAction(w, r)
 	case "GET /mgmt", "GET /_auth/operations":
@@ -407,13 +378,17 @@ func (g *gateway) public(w http.ResponseWriter, r *http.Request) {
 	case "GET /mgmt/upgrade-status":
 		root := os.Getenv("WORKSTATION_DSH_HOME")
 		data := readUpgradeStatus(root)
-		if data == nil {
-			http.NotFound(w, r)
-			return
+		result := map[string]any{"status": data, "runtime": readRuntimeState(root)}
+		if data != nil {
+			result["message"], result["progress"] = data.message(), data.progress()
 		}
-		writeJSON(w, map[string]any{"message": data.message(), "progress": data.progress(), "status": data, "runtime": readRuntimeState(root)})
+		writeJSON(w, result)
 	case "GET /mgmt/backup":
 		g.backupPage(w, r, s)
+	case "GET /mgmt/backup/restore", "POST /mgmt/backup/restore":
+		g.restoreBackup(w, r, s)
+	case "GET /mgmt/restore-status":
+		g.restoreStatus(w, r)
 	case "POST /mgmt/runtime":
 		g.runtimeControl(w, r, s)
 	case "GET /_auth/stepup":
@@ -438,6 +413,10 @@ func (g *gateway) public(w http.ResponseWriter, r *http.Request) {
 			g.securityChange(w, r, s)
 		}
 	default:
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, recordingPath) {
+			g.downloadRecording(w, r)
+			return
+		}
 		http.NotFound(w, r)
 	}
 }
@@ -470,7 +449,7 @@ func (g *gateway) password(w http.ResponseWriter, r *http.Request) {
 	}
 	next := safePath(r.PostForm.Get("next"))
 	ok := g.verifyPassword(r, a, r.PostForm.Get("password"))
-	if !ok || !a.enabled || !equal(a.user, r.PostForm.Get("username")) {
+	if !ok || !a.enabled {
 		g.failure(r, "password_failed")
 		g.render(w, r, page{Status: 401, View: "login", Title: "登录", Next: next, Error: "登录失败。"})
 		return

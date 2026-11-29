@@ -22,6 +22,9 @@ var uiJS []byte
 //go:embed style.css
 var styleCSS []byte
 
+//go:embed browser-pane.css
+var browserPaneCSS []byte
+
 type namedKey struct{ ID, Label string }
 type auditEvent struct {
 	At    int64
@@ -39,11 +42,13 @@ type page struct {
 	Sessions                   []session
 	Events                     []auditEvent
 	Control                    browserStatus
+	Recordings                 []string
 	ProviderOK                 bool
 	Runtime                    runtimeState
 	ManagedUpgrade             bool
 	Upgrade                    *upgradeStatus
 	Backups                    []backupEntry
+	Restore                    *restoreStatus
 	Components                 components
 	Versions                   availableVersions
 }
@@ -64,8 +69,11 @@ var auditLabels = map[string]string{
 	"session_revoked": "撤销会话", "sessions_revoked": "撤销全部会话",
 	"runtime_backup": "创建备份", "runtime_backup_failed": "创建备份失败", "runtime_backup_denied": "创建备份被拒绝",
 	"runtime_verify": "校验备份", "runtime_verify_failed": "备份校验失败", "runtime_verify_denied": "备份校验被拒绝",
+	"runtime_restore": "发起 DSH 数据恢复", "runtime_restore_denied": "DSH 数据恢复未受理",
 	"runtime_upgrade": "发起 DSH 升级", "runtime_upgrade_denied": "DSH 升级未受理",
-	"browser_takeover": "接管浏览器", "browser_grant": "移交浏览器控制权",
+	"browser_takeover": "接管浏览器", "browser_grant": "移交浏览器控制权", "browser_release": "允许 Agent 控制浏览器",
+	"browser_record_start": "开始录制浏览器步骤", "browser_record_stop": "停止录制浏览器步骤",
+	"browser_record_denied": "录制操作被拒绝",
 }
 
 func displayLabel(labels map[string]string, key string) string {
@@ -88,7 +96,18 @@ func fileSize(bytes int64) string {
 	}
 }
 
+func recordingTime(id string) string {
+	if len(id) >= 24 {
+		if stamp, err := time.Parse("2006-01-02T15-04-05.000Z", id[:19]+"."+id[20:24]); err == nil {
+			return stamp.Format("2006-01-02 15:04:05 UTC")
+		}
+	}
+	return id
+}
+
 var ui = template.Must(template.New("page").Funcs(template.FuncMap{
+	"recordingTime":   recordingTime,
+	"restoreMessage":  func(status *restoreStatus) string { return status.message() },
 	"upgradeMessage":  func(status *upgradeStatus) string { return status.message() },
 	"upgradeProgress": func(status *upgradeStatus) int { return status.progress() },
 	"stamp":           func(seconds int64) string { return time.Unix(seconds, 0).UTC().Format(displayTime) },
@@ -104,19 +123,28 @@ var ui = template.Must(template.New("page").Funcs(template.FuncMap{
 	},
 }).Parse(pages))
 
-func (g *gateway) render(w http.ResponseWriter, r *http.Request, p page) {
-	p.BrowserEnabled = g.browserEnabled
-	p.CSRF = cookie(r, csrfCookie)
-	if len(p.CSRF) != 43 {
-		p.CSRF = randomText(random(32))
-		setCookie(w, csrfCookie, p.CSRF, 0)
+func csrfValue(w http.ResponseWriter, r *http.Request) string {
+	token := cookie(r, csrfCookie)
+	if len(token) != 43 {
+		token = randomText(random(32))
+		setCookie(w, csrfCookie, token, 0)
 	}
+	return token
+}
+
+func (g *gateway) render(w http.ResponseWriter, r *http.Request, p page) {
+	g.renderTemplate(w, r, "page", p)
+}
+
+func (g *gateway) renderTemplate(w http.ResponseWriter, r *http.Request, name string, p page) {
+	p.BrowserEnabled = g.browserEnabled
+	p.CSRF = csrfValue(w, r)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	// Pages are rendered per request from live state; a cached copy would show a
 	// version or backup list that has since changed.
 	w.Header().Set("Cache-Control", "no-store")
 	var body bytes.Buffer
-	if err := ui.Execute(&body, p); err != nil {
+	if err := ui.ExecuteTemplate(&body, name, p); err != nil {
 		slog.Error("template render failed", "view", p.View, "reason", err.Error())
 		unavailable(w)
 		return

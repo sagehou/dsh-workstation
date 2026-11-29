@@ -29,6 +29,48 @@ async function submit(page, label, path, status = 303) {
   assert.equal(response.status(), status, path + ' (Origin: ' + (origin === root ? 'same origin' : origin ? 'other' : 'missing') + ')')
 }
 
+async function rpc(endpoint, request) {
+  const id = randomUUID()
+  const response = await context.request.post(root + '/api/' + endpoint, {
+    headers: { Origin: root, 'Sec-Fetch-Site': 'same-origin' },
+    data: { type: 'client-request', rpcId: id, method: endpoint, payload: { args: { request } } },
+  })
+  assert.equal(response.status(), 200, endpoint + ' transport')
+  const result = await response.json()
+  if (!result.result?.ok) {
+    const error = result.result?.error
+    const detail = String(error?.message ?? '').replace(/https?:\/\/[^\s"']+/gi, '[url]').slice(0, 220)
+    throw Error(endpoint + ' rejected: ' + (error?.code ?? 'bad envelope') + ' ' + detail)
+  }
+  return result.result.value
+}
+async function send(sessionId, label, operation, args = {}) {
+  await rpc('session/prompt', { sessionId, requestId: randomUUID(), mode: 'queue',
+    content: [{ type: 'text', text: 'compose-ci ' + JSON.stringify({ label, operation, args }) }] })
+  return until(label + ' result', async () => {
+    const result = await rpc('session/page', { address: { kind: 'session', sessionId }, maxMessages: 20 })
+    const match = JSON.stringify(result).match(new RegExp('CI_RESULT_' + label + '=([A-Za-z0-9_:-]+)'))
+    if (!match) return
+    const value = match[1]
+    console.log('DSH MCP ' + label + ': ' + (/^[a-f0-9-]{36}:\d+$/.test(value) ? 'GENERATION' : value))
+    return value
+  })
+}
+
+async function browserState() {
+  const response = await context.request.get(root + '/_auth/control/state')
+  assert.equal(response.status(), 200)
+  return response.json()
+}
+
+async function stepUp(page, destination) {
+  if (new URL(page.url()).pathname !== '/_auth/stepup') return
+  const factor = page.getByLabel('动态验证码', { exact: true })
+  await factor.fill(code(1))
+  await submit(page, '验证动态验证码', '/_auth/stepup')
+  await page.waitForURL(destination)
+}
+
 try {
   const page = await context.newPage()
   const cdp = await context.newCDPSession(page)
@@ -79,7 +121,7 @@ try {
     await page.waitForURL('**/_auth/account')
     assert.equal(await page.getByRole('button', { name: '移除此 Passkey' }).count(), 1)
     await page.goto(root + '/_auth/login?next=%2F_auth%2Faccount')
-    await page.getByLabel('用户名').fill('operator')
+    assert.equal(await page.locator('[name=username]').count(), 0)
     await page.getByLabel('密码', { exact: true }).fill(password())
     await submit(page, '验证密码', '/_auth/password')
     await page.getByLabel('动态验证码').fill(code(1))
@@ -91,7 +133,7 @@ try {
     await page.goto(root + '/')
     await page.waitForURL('**/_auth/login?*')
     await page.screenshot({ path: '/ci-ui/sign-in.png' })
-    await page.getByLabel('用户名').fill('operator')
+    assert.equal(await page.locator('[name=username]').count(), 0)
     await page.getByLabel('密码', { exact: true }).fill(password())
     const reveal = page.getByRole('button', { name: '显示密码' })
     await reveal.click()
@@ -158,6 +200,8 @@ try {
     await page.setViewportSize({ width: 390, height: 844 })
     assert.equal(await page.locator('nav [aria-current="page"]').innerText(), '备份')
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'backup page overflows on mobile')
+    const restoreLink = archive.getByRole('link', { name: '恢复 ' + id, exact: true })
+    assert.ok(await restoreLink.evaluate(link => link.getBoundingClientRect().right <= innerWidth), 'archive actions scroll out of the viewport')
     await page.setViewportSize(wideViewport)
     await page.getByRole('link', { name: '浏览器', exact: true }).click()
     await page.getByRole('heading', { name: '浏览器控制', exact: true }).waitFor()
@@ -224,25 +268,42 @@ try {
     sidebarStep = 'open the workspace picker'
     await addWorkspace.click()
     const workspace = page.getByRole('dialog', { name: 'Select Workspace Directory' })
+    const open = workspace.getByRole('button', { name: 'Open', exact: true })
+    await open.waitFor()
+    await until('initial workspace directory listing', () => open.isEnabled())
     sidebarStep = 'enter the workspace path'
     await workspace.getByRole('button', { name: 'Edit path' }).click()
     const path = workspace.getByRole('textbox', { name: 'Edit path' })
     await path.fill('/workspace/' + phase)
-    await path.press('Enter')
+    await page.keyboard.press('Enter')
     sidebarStep = 'confirm the workspace path'
-    await workspace.getByRole('button', { name: 'Open', exact: true }).click()
-    sidebarStep = 'start a conversation'
-    const composer = page.locator('[data-composer-input][contenteditable="true"]').first()
-    await composer.fill('Open the shared browser.')
-    await composer.press('Enter')
-
-    sidebarStep = 'open the Browser tab'
-    const expand = page.locator('[data-sidebar-right-expand]')
-    const entry = page.locator('[data-sidebar-right-guide-entry="workstation-browser"]')
-    await entry.or(expand).first().waitFor()
-    if (!(await entry.isVisible())) await expand.click()
-    await entry.click()
+    await workspace.getByRole('navigation').getByRole('button', { name: phase, exact: true }).waitFor()
+    await open.click()
+    await workspace.waitFor({ state: 'hidden' })
+    sidebarStep = 'open a conversation and acquire the browser'
+    await until('browser control available', async () => (await browserState()).state === 'HUMAN')
+    // workspace/create returns the existing entry for a registered path.
+    const registered = await rpc('workspace/create', { path: '/workspace/' + phase })
+    assert.equal(registered.created, false, 'the directory picker did not register this workspace')
+    const { sessionId } = await rpc('session/create', { workspaceId: registered.workspace.workspaceId })
+    const initialTitle = 'Browser session · ' + phase
+    await rpc('session/prompt', { sessionId, requestId: randomUUID(), mode: 'queue',
+      content: [{ type: 'text', text: 'Prepare the browser sidebar fixture.' }] })
+    await rpc('session/rename', { sessionId, title: initialTitle })
+    await page.getByRole('treeitem').filter({ hasText: initialTitle }).click()
+    await page.locator('[data-composer-input][contenteditable="true"]:visible').first().waitFor()
+    assert.match(await send(sessionId, 'sidebar', 'lease_status'), /^[a-f0-9-]{36}:\d+$/)
+    const owner = (await browserState()).owner
+    assert.equal(owner?.sessionId, sessionId)
+    const title = 'Chromium fixture · ' + phase
+    await rpc('session/rename', { sessionId, title })
+    sidebarStep = 'auto-open and display the DSH conversation title'
+    const pane = page.locator('[data-workstation-pane][data-agent="true"]')
+    await pane.getByText(title, { exact: true }).waitFor({ timeout: 9000 })
+    assert.match(await pane.evaluate(el => getComputedStyle(el).backgroundImage), /linear-gradient.*linear-gradient/)
+    await page.screenshot({ path: '/ci-ui/' + phase + '-agent.png' })
     const iframe = page.locator('iframe[title="共享 Chromium 桌面"]')
+    const expand = page.locator('[data-sidebar-right-expand]')
     await iframe.waitFor()
     sidebarStep = 'wait for embedded Selkies video'
     await until('authenticated Selkies video within DSH', () => video, 40_000)
@@ -256,7 +317,8 @@ try {
     await iframe.waitFor()
     assert.equal(await (await iframe.elementHandle()).contentFrame(), frame)
     await page.screenshot({ path: '/ci-ui/' + phase + '.png' })
-    console.log('DSH Browser tab: opened the workspace, rendered authenticated Selkies video, and retained the iframe when docked and hidden')
+    console.log('DSH Browser tab: first workspace, automatic opening, real session title, gradient, authenticated Selkies video and docked retention passed')
+    await until('the idle browser lease to expire before the next drill', async () => (await browserState()).state === 'HUMAN', 20_000)
   }
 
   if (phase === 'browser') {
@@ -281,42 +343,21 @@ try {
     console.log('Same origin: authenticated /browser/ receives Selkies WebSocket video with a same-origin frame policy')
     await desktop.close()
 
-    async function rpc(endpoint, request) {
-      const id = randomUUID()
-      const response = await context.request.post(root + '/api/' + endpoint, {
-        headers: { Origin: root, 'Sec-Fetch-Site': 'same-origin' },
-        data: { type: 'client-request', rpcId: id, method: endpoint, payload: { args: { request } } },
-      })
-      assert.equal(response.status(), 200, endpoint + ' transport')
-      const result = await response.json()
-      if (!result.result?.ok) {
-        const error = result.result?.error
-        const detail = String(error?.message ?? '').replace(/https?:\/\/[^\s"']+/gi, '[url]').slice(0, 220)
-        throw Error(endpoint + ' rejected: ' + (error?.code ?? 'bad envelope') + ' ' + detail)
-      }
-      return result.result.value
-    }
-    async function send(sessionId, label, operation, args = {}) {
-      await rpc('session/prompt', { sessionId, requestId: randomUUID(), mode: 'queue',
-        content: [{ type: 'text', text: 'compose-ci ' + JSON.stringify({ label, operation, args }) }] })
-      return until(label + ' result', async () => {
-        const result = await rpc('session/page', { address: { kind: 'session', sessionId }, maxMessages: 20 })
-        const match = JSON.stringify(result).match(new RegExp('CI_RESULT_' + label + '=([A-Za-z0-9_:-]+)'))
-        if (!match) return
-        const value = match[1]
-        console.log('DSH MCP ' + label + ': ' + (/^[a-f0-9-]{36}:\d+$/.test(value) ? 'GENERATION' : value))
-        return value
-      })
-    }
     const control = await context.newPage()
     async function action(name, session) {
-      await control.goto(root + '/_auth/control')
-      if (session) {
-        await control.locator('select[name=peer]').selectOption({ label: session })
-      }
-      await control.getByRole('button', { name, exact: true }).click()
-      assert.equal(new URL(control.url()).search, '', 'Provider refused operator action')
+      sidebarStep = name
+      const id = session && await until('live peer for ' + session, async () =>
+        (await browserState()).peers?.find(peer => peer.label === session)?.id)
+      await control.goto(root + '/mgmt/browser')
+      if (id) await control.getByLabel('DSH 会话', { exact: true }).selectOption(id)
+      await submit(control, name, '/_auth/control')
+      await control.waitForURL(root + '/mgmt/browser')
     }
+    await until('Provider ready after browser restart', async () => (await browserState()).state === 'HUMAN')
+    await action('录制步骤')
+    const recording = (await browserState()).record
+    assert.ok(recording.active && recording.id)
+    assert.equal((await context.request.get(root + '/mgmt/browser/recordings/' + recording.id)).status(), 404)
     const first = (await rpc('session/create', { cwd: '/workspace' })).sessionId
     const second = (await rpc('session/create', { cwd: '/workspace' })).sessionId
     assert.ok(first && second && first !== second)
@@ -329,14 +370,14 @@ try {
     assert.equal(await send(first, 'blocked', 'navigate', { generation, url: 'http://127.0.0.1:9223/json/version' }), 'ORIGIN_NOT_ALLOWED')
     assert.equal(await send(first, 'read1', 'read', { generation }), 'WTAB_ALPHA')
 
-    // A human holds a pointer button on the live desktop during automatic acquisition.
+    // A human holds a pointer button and a key during automatic acquisition.
     //
     // The desk below is the operator's own Selkies session reached through the
     // input gate, authorised by the real token table. The press is a real
     // protocol frame on that socket, and the witness is the page the desktop is
-    // actually driving -- the Agent's own tab. So `mousedown` and `mouseup` are
-    // what Chromium received, not what the gate or the page claimed.
+    // actually driving -- the Agent's own tab. The events come from Chromium.
     await action('接管浏览器')
+    assert.equal(await send(first, 'operator-hold', 'lease_status'), 'HUMAN_CONTROL')
     const heldRedirect = await context.request.get(root + '/_auth/browser', { maxRedirects: 0 })
     assert.equal(heldRedirect.status(), 303, 'the desk entry point did not redirect')
     const heldToken = decodeURIComponent((heldRedirect.headers().location ?? '').split('#token=')[1] ?? '')
@@ -363,12 +404,28 @@ try {
     }, heldProtocol)
     await until('the desk socket to be granted input authority', async () =>
       desk.evaluate(() => window.ciDesk.mk === '1'), 30_000)
+    // Complete a click while the operator owns the browser, then type into the
+    // focused fixture field. A second press is left held across the handover.
+    await desk.evaluate(() => window.ciDesk.ws.send('m,320,240,0,0'))
+    await wait(300)
+    await desk.evaluate(() => {
+      const { ws } = window.ciDesk
+      ws.send('m,320,240,1,0')
+      ws.send('m,320,240,0,0')
+      ws.send('kd,97')
+      ws.send('ku,97')
+    })
+    await wait(500)
+    await action('交还给 Agent')
     // Press and hold, and leave it down: this is the state M0 recorded
     // surviving the whole Agent lease. The motion first is what M0's own pulse
     // does; Selkies needs a pointer position before it will act on a button.
     await desk.evaluate(() => window.ciDesk.ws.send('m,320,240,0,0'))
     await wait(300)
-    await desk.evaluate(() => window.ciDesk.ws.send('m,320,240,1,0'))
+    await desk.evaluate(() => {
+      window.ciDesk.ws.send('m,320,240,1,0')
+      window.ciDesk.ws.send('kd,97')
+    })
     await wait(700)
 
     // The Provider grants the lease only after the gate confirms release.
@@ -376,15 +433,19 @@ try {
     assert.match(heldGeneration, /^[a-f0-9-]{36}:\d+$/,
       'the grant was refused over a socket holding a button, so no release was proven')
     const held = await send(first, 'hold-witness', 'read', { generation: heldGeneration })
-    const counts = /HOLD:(\d+):(\d+)/.exec(held ?? '')
+    const counts = /HOLD:(\d+):(\d+):(\d+):(\d+)/.exec(held ?? '')
     assert.ok(counts, 'the held-input witness was not readable: ' + held)
     const downs = Number(counts[1])
     const ups = Number(counts[2])
+    const keyDowns = Number(counts[3])
+    const keyUps = Number(counts[4])
     // Positive control: without a press that actually landed, "released" would
     // prove nothing at all.
     assert.ok(downs >= 1, 'the press never reached the Agent tab, so this proves nothing: ' + held)
     assert.ok(ups >= downs, 'the desktop was left mid-press by the handover: ' + held)
-    console.log('Held pointer: automatic acquisition released the real Selkies press before the Agent took the tab')
+    assert.ok(keyDowns >= 2, 'the second key press never reached Chromium: ' + held)
+    assert.ok(keyUps >= keyDowns, 'the handover left a key held: ' + held)
+    console.log('Held pointer and key: automatic acquisition released both real Selkies presses before the Agent took the tab')
     await desk.close()
 
     // The other direction: a client that disappears while still holding the
@@ -423,7 +484,7 @@ try {
     await wait(2000)
     // Read the same tab back through a fresh grant; the witness is cumulative,
     // so the deltas are what this case contributed.
-    await action('将标签页交给 Agent', first + ' · 已绑定')
+    await action('将标签页交给 Agent', first)
     const disconnectGeneration = await send(first, 'lease-disconnect', 'lease_status')
     const after = await send(first, 'hold-disconnect', 'read', { generation: disconnectGeneration })
     const counts1 = /HOLD:(\d+):(\d+)/.exec(after ?? '')
@@ -442,13 +503,141 @@ try {
     assert.equal(await send(second, 'open2', 'navigate', { generation: other, url: 'https://fixture.test/beta' }), 'OK')
     assert.equal(await send(second, 'read2', 'read', { generation: other }), 'WTAB_BETA')
     await action('接管浏览器')
-    await control.goto(root + '/_auth/control')
-    await control.locator('select[name=peer]').selectOption({ label: first + ' · 已绑定' })
-    await control.getByRole('button', { name: '将标签页交给 Agent' }).click()
+    await action('将标签页交给 Agent', first)
     const again = await send(first, 'lease3', 'lease_status')
     assert.equal(await send(first, 'readagain', 'read', { generation: again }), 'WTAB_ALPHA')
     await action('接管浏览器')
+    await action('停止录制')
+    await action('交还给 Agent')
+    const recordURL = root + '/mgmt/browser/recordings/' + recording.id
+    const download = await context.request.get(recordURL)
+    assert.ok(download.ok(), 'finished recording download')
+    assert.match(download.headers()['content-disposition'], /^attachment; filename="steps-/)
+    const timeline = await download.text()
+    const events = timeline.trim().split('\n').map(line => JSON.parse(line))
+    assert.ok(events.some(step => step.source === 'human' && step.event === 'click'))
+    assert.ok(events.some(step => step.source === 'human' && step.event === 'input'))
+    assert.ok(events.some(step => step.source === 'agent' && step.event === 'navigate' && step.outcome === 'OK'))
+    assert.ok(events.every(step => !step.origin || step.origin === 'https://fixture.test'))
+    assert.doesNotMatch(timeline, /WTAB_ALPHA|WTAB_BETA|fixture\.test\//)
+    const anonymous = await browser.newContext()
+    const denied = await anonymous.request.get(recordURL, { maxRedirects: 0 })
+    assert.ok([401, 303].includes(denied.status()))
+    await anonymous.close()
+    await writeFile('/ci-state/recording-id', recording.id + '\n')
+    await control.screenshot({ path: '/ci-ui/browser-recording.png' })
+    console.log('Browser recording: authenticated download contains human click and input and Agent navigation, without URL paths or page text')
     console.log('Official Web RPC + MCP: two live sessions, two tabs, cross-session and stale-generation calls rejected, first tab retained')
+  }
+
+  if (phase === 'browser-handover') {
+    const { sessionId } = await rpc('session/create', { cwd: '/workspace' })
+    await page.goto(root + '/mgmt/browser')
+    await submit(page, '锁定人工控制', '/_auth/control')
+    await page.getByText('已锁定人工控制', { exact: true }).waitFor()
+    assert.equal(await send(sessionId, 'idle-hold', 'lease_status'), 'HUMAN_CONTROL')
+
+    const title = 'Browser handover fixture'
+    const peer = await until('the browser peer registration', async () =>
+      (await browserState()).peers.find(peer => peer.label === sessionId))
+    const picker = page.getByLabel('DSH 会话', { exact: true })
+    await picker.selectOption(peer.id)
+    const seconds = page.getByLabel('授权时长（秒）')
+    await seconds.fill('60')
+    await rpc('session/rename', { sessionId, title })
+    await picker.locator('option').filter({ hasText: title }).waitFor({ state: 'attached' })
+    assert.equal(await picker.inputValue(), peer.id)
+    assert.equal(await seconds.inputValue(), '60')
+    assert.equal(await seconds.evaluate(el => document.activeElement === el), true)
+    await submit(page, '交还给 Agent', '/_auth/control')
+    await page.getByRole('button', { name: '锁定人工控制', exact: true }).waitFor()
+
+    const generation = await send(sessionId, 'lease-slow', 'lease_status')
+    assert.match(generation, /^[a-f0-9-]{36}:\d+$/)
+    const owner = page.locator('[data-browser-owner]').filter({ hasText: title })
+    await owner.waitFor()
+    assert.equal(await owner.innerText(), title)
+    const csrf = (await browserState()).csrf
+    async function browserAction(path, form = {}) {
+      const res = await context.request.post(root + '/_auth/control/' + path, {
+        headers: { Origin: root }, form: { csrf, ...form },
+      })
+      assert.equal(res.status(), 200, path)
+      return res.json()
+    }
+    const first = (await browserAction('record', { action: 'start' })).record.id
+    await page.locator('[data-browser-recording]').waitFor()
+    let second
+    const [result] = await Promise.all([
+      send(sessionId, 'slow', 'navigate', { generation, url: 'https://fixture.test/slow' }),
+      (async () => {
+        await until('the slow navigation to start', async () => (await browserState()).inFlight)
+        await browserAction('record', { action: 'stop' })
+        second = (await browserAction('record', { action: 'start' })).record.id
+        assert.notEqual(first, second)
+        assert.equal((await browserState()).inFlight, true)
+        const handover = await browserAction('takeover')
+        assert.equal(handover.state, 'HUMAN')
+        assert.equal(handover.humanHold, true)
+      })(),
+    ])
+    assert.equal(result, 'OK')
+    await browserAction('record', { action: 'stop' })
+    for (const id of [first, second]) {
+      const response = await context.request.get(root + '/mgmt/browser/recordings/' + id)
+      assert.ok(response.ok())
+      const events = (await response.text()).trim().split('\n').map(line => JSON.parse(line))
+      assert.deepEqual(events.map(step => step.event), ['started', 'stopped'])
+    }
+    await page.getByText('已锁定人工控制', { exact: true }).waitFor()
+    await page.locator('[data-browser-recording]').waitFor({ state: 'hidden' })
+    await context.clearCookies({ name: '__Host-dsh_session' })
+    await page.getByRole('link', { name: '重新登录', exact: true }).waitFor()
+    assert.equal(await page.locator('[data-browser-controls]').isVisible(), false)
+    console.log('Browser control updated in place, preserved form input and focus, and handled expiry. A slow Agent action drained before takeover and crossed neither recording boundary.')
+  }
+
+  if (phase === 'recording-persistence') {
+    const id = (await readFile('/ci-state/recording-id', 'utf8')).trim()
+    await page.goto(root + '/mgmt/browser')
+    const download = page.locator('a[download][href="/mgmt/browser/recordings/' + id + '"]')
+    await download.waitFor()
+    const response = await context.request.get(root + await download.getAttribute('href'))
+    assert.ok(response.ok() && (await response.text()).includes('"source":"human"'))
+    await page.getByText('已锁定人工控制', { exact: true }).waitFor()
+    const { sessionId } = await rpc('session/create', { cwd: '/workspace' })
+    assert.equal(await send(sessionId, 'recreated-hold', 'lease_status'), 'HUMAN_CONTROL')
+    console.log('Completed recording and manual control lock survive Gateway recreation')
+  }
+
+  if (phase === 'dsh-restore') {
+    await page.goto(root + '/mgmt')
+    const id = (await page.locator('[data-upgrade-backup]').innerText()).match(/\d{8}T\d{6}Z\.[0-9a-f]{12}/)?.[0]
+    assert.ok(id, 'the upgrade did not name a matched backup')
+    const destination = root + '/mgmt/backup/restore?id=' + id
+    await page.goto(destination)
+    await stepUp(page, destination)
+    const confirm = page.getByLabel('输入备份 ID 确认', { exact: true })
+    await confirm.fill('incorrect')
+    await submit(page, '确认恢复', '/mgmt/backup/restore', 400)
+    await confirm.fill(id)
+    await page.screenshot({ path: '/ci-ui/restore-confirm.png' })
+    await submit(page, '确认恢复', '/mgmt/backup/restore')
+    await page.waitForURL(root + '/mgmt/backup')
+    const restored = page.locator('[data-restore][data-result="restored"]')
+    await restored.waitFor({ timeout: 180_000 })
+    assert.equal(await restored.locator('[data-restore-id]').innerText(), id)
+    assert.match(await restored.locator('[data-restore-safety]').innerText(), /\d{8}T\d{6}Z\.[0-9a-f]{12}/)
+    await page.screenshot({ path: '/ci-ui/restore-success.png' })
+    const application = await context.request.get(root + '/_auth/dsh')
+    assert.ok(application.ok() && (await application.text()).includes('__DSH_BOOT__'))
+    await context.storageState({ path: '/ci-state/browser.json' })
+    console.log('Gateway restored the matched archive through TOTP-protected confirmation and restarted DSH Web')
+    // An offline recovery clears the status file. The Runtime drill tests that
+    // transition on disk, and this probe tests what an open backup page shows.
+    await page.route('**/mgmt/restore-status', route => route.fulfill({ status: 404 }))
+    await page.locator('[data-restore]').waitFor({ state: 'hidden' })
+    console.log('The backup page drops the obsolete restore status after offline recovery')
   }
 } catch (error) {
   // Playwright's request call log can contain Cookie or Authorization headers.

@@ -10,7 +10,7 @@
   {{if or (eq .View "login") (eq .View "account")}}
   <script src="/_auth/passkey.js" defer></script>
   {{end}}
-  {{if or (eq .View "login") (eq .View "account") (eq .View "operations") (eq .View "upgrade")}}
+  {{if or (eq .View "login") (eq .View "account") (eq .View "operations") (eq .View "upgrade") (eq .View "backup") (eq .View "restore") (eq .View "control")}}
   <script src="/_auth/ui.js" defer></script>
   {{end}}
 </head>
@@ -42,7 +42,10 @@
       {{else if eq .View "operations"}}{{template "overview" .}}
       {{else if eq .View "upgrade"}}<section class="panel task-panel">{{template "upgrade-form" .}}</section>
       {{else if eq .View "backup"}}{{template "backup" .}}
-      {{else if eq .View "control"}}{{template "browser" .}}
+      {{else if eq .View "restore"}}{{template "restore" .}}
+      {{else if eq .View "control"}}
+      {{if .BrowserEnabled}}<p class="visually-hidden" role="status" data-browser-announcement></p>{{end}}
+      <div{{if .BrowserEnabled}} data-browser-controls{{end}}>{{template "browser" .}}</div>
       {{else if eq .View "account"}}{{template "account" .}}
       {{else if eq .View "dsh-unavailable"}}<a class="button primary" href="/mgmt">查看 Runtime 状态</a>
       {{else}}{{template "account-task" .}}
@@ -58,14 +61,14 @@
 
 {{define "rail"}}
 <header class="rail">
-  {{template "brand"}}
+  <a class="rail-home" href="/mgmt">{{template "brand"}}</a>
   <nav class="rail-nav" aria-label="控制台">
     <a href="/mgmt"{{if or (eq .View "operations") (eq .View "upgrade")}} aria-current="page"{{end}}><span class="icon icon-overview" aria-hidden="true"></span>概览</a>
     {{if .BrowserEnabled}}<a href="/mgmt/browser"{{if eq .View "control"}} aria-current="page"{{end}}><span class="icon icon-browser" aria-hidden="true"></span>浏览器</a>{{end}}
-    <a href="/mgmt/backup"{{if eq .View "backup"}} aria-current="page"{{end}}><span class="icon icon-backup" aria-hidden="true"></span>备份</a>
+    <a href="/mgmt/backup"{{if or (eq .View "backup") (eq .View "restore")}} aria-current="page"{{end}}><span class="icon icon-backup" aria-hidden="true"></span>备份</a>
     <a href="/mgmt/account"{{if eq .View "account"}} aria-current="page"{{end}}><span class="icon icon-account" aria-hidden="true"></span>账户</a>
-    <a class="rail-exit" href="/_auth/dsh">打开 DSH <span class="arrow" aria-hidden="true">↗</span></a>
   </nav>
+  <a class="rail-exit" href="/_auth/dsh">打开 DSH <span class="arrow" aria-hidden="true">↗</span></a>
 </header>
 {{end}}
 
@@ -92,13 +95,9 @@
   {{template "csrf" .CSRF}}
   <input type="hidden" name="next" value="{{.Next}}">
   <div class="field">
-    <label for="username">用户名</label>
-    <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" enterkeyhint="next" required maxlength="64">
-  </div>
-  <div class="field">
     <label for="password">密码</label>
     <div class="field-with-action">
-      <input type="password" id="password" name="password" autocomplete="current-password" required maxlength="256">
+      <input type="password" id="password" name="password" autocomplete="current-password" enterkeyhint="next" required maxlength="256">
       <button data-reveal type="button" aria-controls="password" aria-pressed="false" hidden>显示密码</button>
     </div>
   </div>
@@ -153,7 +152,7 @@
           <pre class="hint-bubble" data-upgrade-blockers>{{with .Upgrade}}{{range .Blockers}}{{.}}{{"\n"}}{{end}}{{end}}</pre>
         </details>
       </div>
-      <progress max="8" value="{{with .Upgrade}}{{upgradeProgress .}}{{else}}0{{end}}" aria-labelledby="upgrade-message" data-upgrade-progress{{if not (and .Upgrade (eq .Upgrade.Result "running"))}} hidden{{end}}></progress>
+      <progress max="8"{{if not (and .Upgrade (eq .Upgrade.Phase "restore"))}} value="{{with .Upgrade}}{{upgradeProgress .}}{{else}}0{{end}}"{{end}} aria-labelledby="upgrade-message" data-upgrade-progress{{if not (and .Upgrade (eq .Upgrade.Result "running"))}} hidden{{end}}></progress>
       <p class="subtle" data-upgrade-backup{{if not (and .Upgrade .Upgrade.Backup)}} hidden{{end}}>{{with .Upgrade}}{{if .Backup}}备份 ID <code>{{.Backup}}</code>{{end}}{{end}}</p>
     </div>
   </section>
@@ -161,22 +160,26 @@
   <section class="panel versions-card">
     <div class="panel-heading"><h2 id="versions-title">已安装的版本</h2></div>
     <div class="panel-body" data-installed-versions>
-      {{if .Runtime.Installed}}
-      <ul class="data-list version-list" role="list">
+      <ul class="data-list version-list" role="list"{{if not .Runtime.Installed}} hidden{{end}}>
         {{range .Runtime.Installed}}
-        <li><code>{{.}}</code>{{if eq . $.Runtime.Active}}<span class="status success">使用中</span>{{else if eq . $.Runtime.Previous}}<span class="status muted">上一个版本</span>{{end}}</li>
+        <li>
+          <span class="version-entry"><code>{{.}}</code>{{if eq . $.Runtime.Active}}<span class="status success">使用中</span>{{else if eq . $.Runtime.Previous}}<span class="status muted">上一个版本</span>{{end}}</span>
+          {{if ne . $.Runtime.Active}}<a class="text-action" href="/mgmt/upgrade?version={{.}}">切换</a>{{end}}
+        </li>
         {{end}}
       </ul>
-      {{else}}<div class="empty"><p>还没有已安装的版本。</p><a class="button" href="/mgmt">刷新版本</a></div>{{end}}
+      <div class="empty"{{if .Runtime.Installed}} hidden{{end}}><p>还没有已安装的版本。</p><a class="button" href="/mgmt">刷新版本</a></div>
     </div>
   </section>
 
   <section class="panel browser-card" aria-labelledby="browser-title">
     <div class="panel-heading">
       <h2 id="browser-title">共享浏览器</h2>
+      {{if .Control.Record.Active}}<span class="status recording">录制中</span>{{end}}
     </div>
     <dl class="browser-metrics">
       <div><dt>控制权</dt><dd>{{if .ProviderOK}}{{template "browser-state" .Control.State}}{{else if .BrowserEnabled}}<span class="status muted">状态不可用</span>{{else}}<span class="status muted">未启用</span>{{end}}</dd></div>
+      {{if and .Control.Owner (eq .Control.State "AGENT")}}<div><dt>占用会话</dt><dd class="session-owner">{{if .Control.Owner.Title}}{{.Control.Owner.Title}}{{else}}未命名会话{{end}}</dd></div>{{end}}
       <div><dt>活动 DSH 会话</dt><dd class="metric">{{if .ProviderOK}}{{len .Control.Peers}}{{else}}—{{end}}</dd></div>
     </dl>
     {{if .BrowserEnabled}}
@@ -213,6 +216,15 @@
 {{if .ManagedUpgrade}}
 <form class="form-stack" action="/mgmt/upgrade" method="post" data-upgrade-form>
   {{template "csrf" .CSRF}}
+  {{if .Versions.Values}}
+  <div class="field" data-version-picker hidden>
+    <label for="published-release">npm 已发布版本</label>
+    <select id="published-release" class="mono">
+      <option value="">选择版本</option>
+      {{range .Versions.Values}}{{if ne . $.Runtime.Active}}<option value="{{.}}">{{.}}</option>{{end}}{{end}}
+    </select>
+  </div>
+  {{else if .Versions.Error}}<p class="subtle">npm 版本列表暂不可用。</p>{{end}}
   <div class="field">
     <label for="upgrade-version">目标版本</label>
     <input id="upgrade-version" class="mono" name="version" type="text" list="published-versions"
@@ -247,6 +259,7 @@
 {{end}}
 
 {{define "backup"}}
+{{template "restore-status" .}}
 {{if .Backups}}
 <section class="panel" aria-labelledby="archives-title">
   <div class="panel-heading">
@@ -254,14 +267,14 @@
       <h2 id="archives-title">备份归档</h2>
       <details class="hint">
         <summary aria-label="备份恢复提示"><span aria-hidden="true">i</span></summary>
-        <p class="hint-bubble">恢复在停服后通过 Runtime 命令执行。</p>
+        <p class="hint-bubble">归档包含 DSH_HOME 里的配置、插件、会话和共享 Skills。工作区文件、浏览器和 Gateway 账户单独备份。</p>
       </details>
     </div>
     {{template "backup-action" .}}
   </div>
   <div class="table-scroll" role="region" aria-label="备份归档表" tabindex="0">
     <table class="data-table archive-table" aria-labelledby="archives-title">
-      <thead><tr><th scope="col">备份 ID</th><th scope="col">DSH 版本</th><th scope="col">大小</th><th scope="col">归档时间</th><th scope="col">清单</th></tr></thead>
+      <thead><tr><th scope="col">备份 ID</th><th scope="col">DSH 版本</th><th scope="col">大小</th><th scope="col">归档时间</th><th scope="col">恢复</th></tr></thead>
       <tbody>
         {{range .Backups}}
         <tr>
@@ -269,7 +282,7 @@
           <td>{{if .Version}}<code>{{.Version}}</code>{{else}}—{{end}}</td>
           <td class="nowrap">{{fileSize .Bytes}}</td>
           <td class="nowrap">{{if .Modified}}<time datetime="{{.Modified}}">{{archiveTime .Modified}}</time>{{else}}—{{end}}</td>
-          <td>{{if .HasManifest}}<span class="status success">已保存</span>{{else}}<span class="status warning">缺失</span>{{end}}</td>
+          <td>{{if .HasManifest}}<a class="text-action" href="/mgmt/backup/restore?id={{.ID}}" aria-label="恢复 {{.ID}}">恢复</a>{{else}}<span class="status warning">清单缺失</span>{{end}}</td>
         </tr>
         {{end}}
       </tbody>
@@ -314,7 +327,7 @@
 </section>
 {{else if .ProviderOK}}
 <div class="control-grid">
-  <section class="panel control-status" aria-labelledby="control-title">
+  <section class="panel control-status{{if eq .Control.State "AGENT"}} agent-control{{end}}" aria-labelledby="control-title">
     <div class="panel-heading">
       <h2 id="control-title">控制权</h2>
       {{if .Control.Reason}}
@@ -325,8 +338,10 @@
       {{end}}
     </div>
     <div class="panel-body">
-      <p class="control-state">{{template "browser-state" .Control.State}}</p>
+      <p class="control-state" data-browser-state>{{if and (eq .Control.State "HUMAN") .Control.HumanHold .Control.AgentEnabled}}<span class="status success">已锁定人工控制</span>{{else}}{{template "browser-state" .Control.State}}{{end}}</p>
+      {{if eq .Control.Reason "RESET_NEEDS_NEW_BROWSER"}}<p class="feedback error">重启 Browser 容器后恢复控制。</p>{{end}}
       <dl class="control-metrics">
+        {{if and .Control.Owner (eq .Control.State "AGENT")}}<div><dt>占用会话</dt><dd class="session-owner" data-browser-owner>{{if .Control.Owner.Title}}{{.Control.Owner.Title}}{{else}}未命名会话{{end}}</dd></div>{{end}}
         <div><dt>活动 DSH 会话</dt><dd>{{len .Control.Peers}}</dd></div>
         {{if .Control.InFlight}}<div><dt>当前操作</dt><dd>执行中</dd></div>{{end}}
       </dl>
@@ -337,6 +352,15 @@
         <button class="button primary" type="submit" name="action" value="recover">连接浏览器</button>
         {{else}}
         <button class="button primary" type="submit" name="action" value="takeover">接管浏览器</button>
+        {{end}}
+      </form>
+      {{else if and (eq .Control.State "HUMAN") .Control.AgentEnabled}}
+      <form action="/_auth/control" method="post">
+        {{template "csrf" .CSRF}}
+        {{if .Control.HumanHold}}
+        <button class="button primary" type="submit" name="action" value="release">交还给 Agent</button>
+        {{else}}
+        <button class="button" type="submit" name="action" value="takeover">锁定人工控制</button>
         {{end}}
       </form>
       {{else if ne .Control.State "HUMAN"}}<a class="button" href="/mgmt/browser">刷新状态</a>
@@ -359,7 +383,7 @@
         <label for="peer">DSH 会话</label>
         <select name="peer" id="peer" required>
           <option value="">选择会话</option>
-          {{range .Control.Peers}}<option value="{{.ID}}">{{.Label}}{{if .Tab}} · 已绑定{{end}}</option>{{end}}
+          {{range .Control.Peers}}<option value="{{.ID}}">{{if .Title}}{{.Title}}{{else}}{{.Label}}{{end}}{{if .Tab}} · 已绑定{{end}}</option>{{end}}
         </select>
       </div>
       <div class="field narrow-field">
@@ -376,9 +400,11 @@
   </section>
   {{end}}
   {{end}}
+  {{template "recordings" .}}
 </div>
 {{else}}
-<section class="panel panel-body">
+<section class="panel empty">
+  <p class="control-state" data-browser-state>浏览器控制服务不可用。</p>
   <a class="button" href="/mgmt/browser">刷新状态</a>
 </section>
 {{end}}
@@ -503,5 +529,80 @@
     <div class="task-actions"><button class="button primary" type="submit">确认更换</button><a class="button" href="/mgmt/account">取消</a></div>
   </form>
   {{end}}
+</section>
+{{end}}
+
+{{define "restore-status"}}
+<section class="panel restore-progress" aria-labelledby="restore-operation" data-restore{{if not .Restore}} hidden{{end}} data-result="{{with .Restore}}{{.Result}}{{end}}">
+  <h2 id="restore-operation">恢复进度</h2>
+  <p id="restore-message" data-restore-message role="status">{{with .Restore}}{{restoreMessage .}}{{end}}</p>
+  <progress aria-labelledby="restore-message" data-restore-progress{{if not (and .Restore (eq .Restore.Result "running"))}} hidden{{end}}></progress>
+  <dl class="restore-details">
+    <div><dt>目标备份</dt><dd><code data-restore-id>{{with .Restore}}{{.ID}}{{end}}</code></dd></div>
+    <div data-restore-safety-row{{if not (and .Restore .Restore.Safety)}} hidden{{end}}>
+      <dt>恢复前快照</dt><dd><code data-restore-safety>{{with .Restore}}{{.Safety}}{{end}}</code></dd>
+    </div>
+  </dl>
+</section>
+{{end}}
+
+{{define "restore"}}
+<section class="panel task-panel restore-form">
+  {{if .Backups}}
+  {{with index .Backups 0}}
+  <dl class="restore-details">
+    <div><dt>备份 ID</dt><dd><code>{{.ID}}</code></dd></div>
+    {{if .Version}}<div><dt>DSH 版本</dt><dd><code>{{.Version}}</code></dd></div>{{end}}
+    <div><dt>创建时间</dt><dd><time datetime="{{.Modified}}">{{archiveTime .Modified}}</time></dd></div>
+  </dl>
+  {{end}}
+  <form class="form-stack" method="post" action="/mgmt/backup/restore" data-submit-once>
+    {{template "csrf" .CSRF}}
+    <input type="hidden" name="id" value="{{.BackupID}}">
+    <div class="field">
+      <label for="confirm-backup">输入备份 ID 确认</label>
+      <input class="mono" id="confirm-backup" name="confirm" spellcheck="false" autocapitalize="none" autocomplete="off" maxlength="29" required>
+    </div>
+    <div class="task-actions">
+      <a class="button" href="/mgmt/backup">取消</a>
+      <button class="button primary" type="submit" aria-describedby="restore-impact">确认恢复</button>
+      <details class="hint">
+        <summary aria-label="恢复影响"><span aria-hidden="true">i</span></summary>
+        <p class="hint-bubble" id="restore-impact">Runtime 先创建安全快照，再用此归档替换 DSH_HOME 并启动归档对应的 DSH 版本。</p>
+      </details>
+    </div>
+  </form>
+  {{else}}<a class="button" href="/mgmt/backup">返回备份</a>{{end}}
+</section>
+{{end}}
+
+{{define "recordings"}}
+<section class="panel recordings-panel" aria-labelledby="recordings-title">
+  <div class="panel-heading">
+    <h2 id="recordings-title">操作录制</h2>
+    {{if .Control.Record.Active}}<span class="status recording" data-browser-recording>录制中</span>{{end}}
+  </div>
+  <div class="panel-body">
+    {{if .Control.Record.Error}}<p class="feedback error" role="status">{{if eq .Control.Record.Error "RECORDING_FULL"}}录制已达到大小上限。{{else}}录制已中断。{{end}}</p>{{end}}
+    <form class="record-form" action="/_auth/control" method="post">
+      {{template "csrf" .CSRF}}
+      {{if .Control.Record.Active}}
+      <button class="button danger" type="submit" name="action" value="record/stop">停止录制</button>
+      {{else if or (eq .Control.State "HUMAN") (eq .Control.State "AGENT")}}
+      {{if not .Recordings}}<p class="subtle">还没有操作录制。</p>{{end}}
+      <button class="button" type="submit" name="action" value="record/start">录制步骤</button>
+      {{else}}<a class="button" href="/mgmt/browser">刷新录制状态</a>{{end}}
+    </form>
+    {{if .Recordings}}
+    <ul class="data-list recording-list" role="list">
+      {{range .Recordings}}
+      <li><time>{{recordingTime .}}</time>
+        {{if and $.Control.Record.Active (eq . $.Control.Record.ID)}}<span class="subtle">录制中</span>
+        {{else}}<a class="text-action" href="/mgmt/browser/recordings/{{.}}" download>下载 JSONL<span class="visually-hidden"> {{recordingTime .}}</span></a>{{end}}
+      </li>
+      {{end}}
+    </ul>
+    {{end}}
+  </div>
 </section>
 {{end}}

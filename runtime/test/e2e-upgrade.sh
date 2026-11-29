@@ -281,7 +281,14 @@ pass restore "restored $backup_id and removed the simulated migration"
 runtime_cmd check "$backup_id" >"$work/check.log" 2>&1 || fail check "check failed: $(cat "$work/check.log")"
 grep -q '"ok": true' "$work/check.log" || fail check 'check did not confirm the archive'
 grep -q 'restores DSH 0.2.2-rc.1' "$work/check.log" || fail check 'check did not name the recorded version'
-pass check 'check verified the archive and reported its DSH version without restoring'
+copy_id=20261128T120000Z.000000000004
+cp "$backup/dsh-home.$backup_id.tgz" "$backup/dsh-home.$copy_id.tgz"
+cp "$backup/dsh-home.$backup_id.json" "$backup/dsh-home.$copy_id.json"
+if runtime_cmd check "$copy_id" >"$work/check-copy.log" 2>&1; then
+  fail check 'verification accepted a manifest from a different archive ID'
+fi
+grep -q 'backup ID does not match the manifest' "$work/check-copy.log" || fail check 'missing archive ID mismatch'
+pass check 'check verified the archive and refused a manifest with a different backup ID'
 
 # --- 8c. the restore kept the caches it never archived -------------------
 [ "$(ls "$home/runtime/versions" | tr '\n' ' ')" == "$before_versions" ] ||
@@ -293,15 +300,16 @@ pass caches 'the restore left installed versions and the pnpm store intact'
 # --- 9. tampered archive and unknown id are refused -----------------------
 # Backups are written read-only, so the simulated tamper must be granted write
 # access first. That is also why a real archive cannot be edited by accident.
-cp "$backup/dsh-home.$backup_id.tgz" "$backup/dsh-home.tampered.tgz"
-chmod u+w "$backup/dsh-home.tampered.tgz"
-printf 'x' >> "$backup/dsh-home.tampered.tgz"
-cp "$backup/dsh-home.$backup_id.json" "$backup/dsh-home.tampered.json"
-if runtime_cmd restore tampered >"$work/tampered.log" 2>&1; then
+tampered=20261128T120000Z.000000000001
+cp "$backup/dsh-home.$backup_id.tgz" "$backup/dsh-home.$tampered.tgz"
+chmod u+w "$backup/dsh-home.$tampered.tgz"
+printf 'x' >> "$backup/dsh-home.$tampered.tgz"
+cp "$backup/dsh-home.$backup_id.json" "$backup/dsh-home.$tampered.json"
+if runtime_cmd restore "$tampered" >"$work/tampered.log" 2>&1; then
   fail refuse 'a tampered archive was restored'
 fi
 grep -q 'failed verification' "$work/tampered.log" || fail refuse "unexpected refusal: $(cat "$work/tampered.log")"
-if runtime_cmd restore nope >"$work/missing.log" 2>&1; then
+if runtime_cmd restore 20261128T120000Z.000000000002 >"$work/missing.log" 2>&1; then
   fail refuse 'an unknown backup id was accepted'
 fi
 grep -q 'no backup archive' "$work/missing.log" || fail refuse "unexpected refusal: $(cat "$work/missing.log")"
@@ -317,26 +325,43 @@ fi
 pass audit 'start, switch, verify, pointer rollback and restore were recorded without credentials'
 
 # --- 11. an installed-versions restore target must exist -------------------
-python3 - "$backup" <<'PY' || fail mismatch 'restore did not require the matching version to be installed'
+mismatch=20261128T120000Z.000000000003
+python3 - "$backup" "$mismatch" <<'PY' || fail mismatch 'restore did not require the matching version to be installed'
 import hashlib, json, pathlib, sys
 backup = pathlib.Path(sys.argv[1])
 manifest = sorted(backup.glob('dsh-home.*.json'))[0]
 data = json.loads(manifest.read_text())
 data['dsh']['active'] = '0.2.2-rc.99'
-target = backup / 'dsh-home.mismatch.json'
+data['backup'] = sys.argv[2]
+target = backup / f'dsh-home.{sys.argv[2]}.json'
 target.write_text(json.dumps(data))
 # Copy the archive so verification passes for the rewritten manifest.
-archive = backup / 'dsh-home.mismatch.tgz'
+archive = target.with_suffix('.tgz')
 archive.write_bytes(pathlib.Path(str(manifest).replace('.json', '.tgz')).read_bytes())
 data['archiveSha256'] = hashlib.sha256(archive.read_bytes()).hexdigest()
 data['archiveSize'] = archive.stat().st_size
 target.write_text(json.dumps(data))
 raise SystemExit(0)
 PY
-if runtime_cmd restore mismatch >"$work/mismatch.log" 2>&1; then
+if runtime_cmd restore "$mismatch" >"$work/mismatch.log" 2>&1; then
   fail mismatch 'a restore to an uninstalled version was allowed'
 fi
 grep -q 'is not installed' "$work/mismatch.log" || fail mismatch "unexpected refusal: $(cat "$work/mismatch.log")"
 pass mismatch 'a backup whose DSH version is not installed was refused'
+
+# A previous process could have died after moving data to its hold directory.
+# Startup and new snapshots must refuse the partly restored state.
+touch "$home/runtime/.restore-pending"
+printf '{"phase":"restore","managed":true,"result":"running"}\n' > "$home/runtime/upgrade-status.json"
+printf '{"phase":"recover","managed":true,"result":"recovery-failed"}\n' > "$home/runtime/restore-status.json"
+if runtime_cmd serve >"$work/start-pending.log" 2>&1 || runtime_cmd backup >"$work/backup-pending.log" 2>&1; then
+  fail recover 'incomplete restore did not prevent startup and backup'
+fi
+grep -q 'restore is incomplete' "$work/start-pending.log" || fail recover 'missing recovery instructions'
+runtime_cmd restore "$backup_id" >"$work/recovery.log" 2>&1 || fail recover "$(cat "$work/recovery.log")"
+[[ ! -e $home/runtime/.restore-pending ]] || fail recover 'successful recovery left the state marked incomplete'
+[[ ! -e $home/runtime/upgrade-status.json && ! -e $home/runtime/restore-status.json ]] ||
+  fail recover 'offline recovery left the supervisor an obsolete transaction to replay'
+pass recover 'verified offline recovery cleared the interrupted transactions'
 
 printf 'runtime e2e OK: gate, backup, detect, pointer vs data, restore, refusals, audit\n'
