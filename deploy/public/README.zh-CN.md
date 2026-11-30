@@ -153,7 +153,7 @@ install -m 0644 "${WORKSTATION_STATE:-.workstation}/edge/routes.yml" "$traefik_d
 
 MCP 启用时，Agent 先用 `mcp__browser__lease_status` 获取代次，再调用 `navigate`、`read` 或 `click`。配置了来源清单时它约束工具调用和返回的页面文本；留空则不约束。Chromium 仍会执行正常的证书校验，自签名证书的源会加载失败——要端到端确认工具链路，请使用 `https://example.com` 这类公信证书源。[候选版租约行为](../../docs/adr/0006-agent-first-browser-and-default-open-origins.md)
 
-前台 DSH 会话取得控制权时，右侧栏会自动打开浏览器。渐变边框和会话标题标明当前占用者。折叠停靠的侧栏会保留 iframe。隐藏浮动面板时，DSH 会关闭该页签。已打开的 `/mgmt/browser` 控制页会自动更新占用会话和录制状态。[侧栏 #5](https://github.com/sagehou/dsh-workstation/issues/5) · [上游侧栏验收](../../docs/roadmap/M0-evidence.zh-CN.md)
+`dsh-workstation-browser` Bundle 在 DSH 会话右侧栏注册「浏览器」页签。前台会话取得控制权时，右侧栏会自动打开浏览器。渐变边框和会话标题标明当前占用者。折叠停靠的侧栏会保留 iframe。隐藏浮动面板时，DSH 会关闭该页签。已打开的 `/mgmt/browser` 控制页会自动更新占用会话和录制状态。[侧栏客户端](../../runtime/browser-bundle/client.js) · [侧栏 #5](https://github.com/sagehou/dsh-workstation/issues/5) · [上游侧栏验收](../../docs/roadmap/M0-evidence.zh-CN.md)
 
 「录制步骤」将操作者点击、输入事件和顶层导航与 Agent 工具结果写入同一份时间线。内嵌框架与跨站框架中的操作也会录制。录制保留结构选择器和站点来源，省略输入内容、可打印按键、页面文本和 URL 路径。停止后可在 `/mgmt/browser` 下载 JSONL。每份录制最多 5 MiB，保存在 `provider-state` 卷。
 
@@ -190,7 +190,7 @@ docker compose --env-file .env.public exec -T gateway node --input-type=module -
 
 通过 CLI 升级时，停止 Runtime 并保持 Gateway 运行。沿用部署时的 Compose 文件和 `--env-file .env.public`，执行 `docker compose --env-file .env.public run --rm --no-deps maintenance upgrade <版本>`。切换后启动 Runtime，确认 DSH Web 可用。再次停服执行 `maintenance verify` 后重启 Runtime。[升级进度 #39](https://github.com/sagehou/dsh-workstation/issues/39)
 
-浏览器 Bundle 使用所选 DSH 自带的官方 MCP 客户端。Profile 启动时会校验客户端配置，候选版本的就绪检查也会执行该校验。部署通过链接加载 Runtime 镜像里的 Bundle 文件，重建 Runtime 后既有安装会加载更新后的客户端。包含侧栏客户端时，`WORKSTATION_BROWSER_MCP=0` 关闭 Agent 连接，完整版仍提供人用浏览器入口。[兼容检查与恢复](../README.zh-CN.md#升级与回滚) · [Bundle 验证 #44](https://github.com/sagehou/dsh-workstation/issues/44)
+Runtime 通过官方 Plugin Manager 将 `/opt/workstation-browser` 下的 `dsh-workstation-browser` 链接到持久化 Web Profile。Bundle 使用所选 DSH 自带的 MCP 客户端。Profile 启动时会校验配置，候选版本的就绪检查也会执行该校验。重建 Runtime 后，已有的链接会加载新镜像里的客户端。完整版设置 `WORKSTATION_BROWSER_MCP=0` 后，操作者可以继续使用浏览器，Agent 连接关闭。[兼容检查与恢复](../README.zh-CN.md#升级与回滚) · [Bundle 验证 #44](https://github.com/sagehou/dsh-workstation/issues/44)
 
 ### 工作区与 Skills
 
