@@ -4,6 +4,6 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "ws": "8.18.3"
+    "ws": "8.23.1"
   }
 }

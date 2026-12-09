@@ -54,12 +54,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24.22.3
+          node-version: 24.23.0
       - name: Install the one gate dependency
         working-directory: browser-gate
         run: npm ci --ignore-scripts --no-audit --no-fund
@@ -74,7 +74,7 @@ jobs:
       versions: ${{ steps.pinned.outputs.versions }}
       default: ${{ steps.pinned.outputs.default }}
     steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Read the pinned Traefik matrix
@@ -92,7 +92,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Test derivation and the overlap preflight
@@ -137,7 +137,7 @@ jobs:
       WORKSTATION_CI_TRAEFIK_VERSION: ${{ matrix.traefik }}
       WORKSTATION_CI_SUBNETS: ${{ matrix.subnet }}
     steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Resolve evidence paths and the address plan
@@ -187,14 +187,14 @@ jobs:
           docker run --rm \
             --mount "type=bind,source=$PWD/gateway,target=/input,readonly" \
             --mount "type=bind,source=$PWD/evidence/source/gateway,target=/output" \
-            -w /tmp golang:1.27.3-bookworm@sha256:dc0963f32053e4bc451d24d87e3892d42d01021b61f093e98eb95c0352bb84b0 \
+            -w /tmp golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f \
             bash -euc 'mkdir /tmp/src; cp -a /input/. /tmp/src; cd /tmp/src; gofmt -w *.go; go mod tidy; cp *.go go.mod go.sum /output; go test -race -v ./...'
           docker run --rm \
             --mount "type=bind,source=$PWD/provider/package.json,target=/tmp/package.json,readonly" \
             --mount "type=bind,source=$PWD/evidence/source/provider,target=/output" \
-            -w /tmp node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 \
+            -w /tmp node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f \
             sh -ec 'npm install --package-lock-only --ignore-scripts --no-audit --no-fund; cp package-lock.json /output'
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: public-compose-source-locks${{ env.EVIDENCE_SUFFIX }}
@@ -222,7 +222,7 @@ jobs:
           # Record what the resolver would deploy, so the artifact says which
           # digests these image IDs belong to.
           bash deploy/public/images.sh --local > evidence/image-tags
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: public-compose-linux-amd64${{ env.EVIDENCE_SUFFIX }}
@@ -234,6 +234,28 @@ jobs:
   # builds but says nothing about the artifacts a deployment actually runs. This
   # job uses the released Compose file, probes and digests from the same commit.
   # It runs the published stack with no workstation build or registry login.
+  # A fresh DSH_HOME must ask for a version instead of inheriting one from the
+  # image. This is the only leg that drives the console's first-run page, so it
+  # turns "choose the version at first run" from a design note into a measured
+  # result. One leg only: the page does not depend on the edge version or the
+  # address plan.
+  first-run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the first-run version selection end to end
+        run: |
+          set -o pipefail
+          bash deploy/public/ci.sh --first-run 2>&1 | tee evidence-first-run.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: first-run-log
+          path: evidence-first-run.log
+
   release-compose:
     needs: matrix
     runs-on: ubuntu-24.04
@@ -241,7 +263,7 @@ jobs:
     outputs:
       ref: ${{ steps.release.outputs.ref }}
     steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Read the published deployment commit
@@ -250,7 +272,7 @@ jobs:
           read -r ref < deploy/public/release-commit
           [[ $ref =~ ^[a-f0-9]{40}$ ]]
           printf 'ref=%s\n' "$ref" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ steps.release.outputs.ref }}
@@ -305,7 +327,7 @@ jobs:
           git -C released rev-parse HEAD > evidence-release-commit
           bash released/deploy/public/images.sh > evidence-release-references
           cat evidence-release-references
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: public-compose-release
@@ -322,14 +344,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Drop the deployment state a stale run may have left
         run: sudo rm -rf .workstation .env.public
       - name: Run the core deployment
         run: bash deploy/public/ci-core.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: core-shape-log
@@ -342,7 +364,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Record the compatibility matrix outcome

@@ -155,7 +155,10 @@ type components struct {
 
 type availableVersions struct {
 	Values []string `json:"values"`
-	Error  string   `json:"error,omitempty"`
+	// Latest is the published `latest` dist-tag. The first-run page preselects it
+	// so a new volume does not silently install whichever prerelease sorts last.
+	Latest string `json:"latest,omitempty"`
+	Error  string `json:"error,omitempty"`
 }
 
 type backupEntry struct {
@@ -334,16 +337,32 @@ func (g *gateway) runtimeAction(r *http.Request, action string, args map[string]
 func (g *gateway) runtimeControl(w http.ResponseWriter, r *http.Request, s session) {
 	action := r.PostForm.Get("action")
 	args := map[string]any{}
+	back := "/mgmt/backup"
 	switch action {
 	case "backup":
 	case "verify":
 		args["id"] = r.PostForm.Get("id")
+	case "provision":
+		// First-run setup: install the chosen version and make it active. The
+		// value is validated before the step-up gate so a malformed one never
+		// reaches the Runtime, which checks it again at its own boundary.
+		version := strings.TrimSpace(r.PostForm.Get("version"))
+		if len(version) > 96 || !runtimeVersion.MatchString(version) {
+			http.Error(w, "invalid version", http.StatusBadRequest)
+			return
+		}
+		args["version"] = version
+		back = "/mgmt"
 	default:
 		http.Error(w, "unknown action", http.StatusBadRequest)
 		return
 	}
 	if !stepped(s) {
-		http.Redirect(w, r, nextURL("/_auth/stepup", "/mgmt/backup"), http.StatusSeeOther)
+		http.Redirect(w, r, nextURL("/_auth/stepup", back), http.StatusSeeOther)
+		return
+	}
+	if action == "provision" {
+		g.provision(w, r, s, mustString(args["version"]))
 		return
 	}
 	// Large archives can outlast the default page write deadline.
@@ -379,6 +398,42 @@ func (g *gateway) runtimeControl(w http.ResponseWriter, r *http.Request, s sessi
 		return
 	}
 	http.Redirect(w, r, "/mgmt/backup", http.StatusSeeOther)
+}
+
+func mustString(value any) string {
+	if text, ok := value.(string); ok {
+		return text
+	}
+	return ""
+}
+
+// provision installs the version the first-run page chose and starts DSH. The
+// Runtime performs install, select and start as supervised steps, so a failure
+// leaves no half-active version behind.
+func (g *gateway) provision(w http.ResponseWriter, r *http.Request, s session, version string) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(15 * time.Minute))
+	result, err := g.runtimeAction(r, "provision", map[string]any{"version": version})
+	if err == nil {
+		if ok, _ := result["ok"].(bool); ok {
+			g.failure(r, "runtime_provision")
+			http.Redirect(w, r, "/mgmt", http.StatusSeeOther)
+			return
+		}
+	}
+	view := g.runtimePage(r, s, page{View: "operations", Title: "概览"})
+	view.Status = http.StatusConflict
+	view.Error = "无法安装并启用 DSH " + version + "。"
+	if err != nil {
+		g.failure(r, "runtime_provision_denied")
+		view.ErrorDetail = err.Error()
+	} else {
+		g.failure(r, "runtime_provision_failed")
+		view.ErrorDetail, _ = result["stderr"].(string)
+		if view.ErrorDetail == "" {
+			view.ErrorDetail, _ = result["stdout"].(string)
+		}
+	}
+	g.render(w, r, view)
 }
 
 // parseKeyValue turns the `components` subcommand's `key value` lines into pairs.
@@ -427,6 +482,28 @@ func (g *gateway) fetchInventory(r *http.Request, page *page) {
 			for i := len(list) - 1; i >= 0; i-- {
 				if len(list[i]) <= 96 && runtimeVersion.MatchString(list[i]) {
 					page.Versions.Values = append(page.Versions.Values, list[i])
+				}
+			}
+			if tags, err := g.runtimeAction(r, "dist-tags", map[string]any{}); err == nil {
+				var published map[string]string
+				if ok, _ := tags["ok"].(bool); ok && json.Unmarshal([]byte(mustString(tags["stdout"])), &published) == nil {
+					page.Versions.Latest = published["latest"]
+				}
+			}
+			// The published `latest` goes first, which is what the first-run page
+			// preselects: "newest published" and "the release to run" differ.
+			if latest := page.Versions.Latest; latest != "" {
+				ordered := []string{latest}
+				found := false
+				for _, version := range page.Versions.Values {
+					if version == latest {
+						found = true
+						continue
+					}
+					ordered = append(ordered, version)
+				}
+				if found {
+					page.Versions.Values = ordered
 				}
 			}
 		}

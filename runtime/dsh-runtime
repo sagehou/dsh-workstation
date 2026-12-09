@@ -214,13 +214,25 @@ compat_gate() {
     console.log(`Profile dependencies: ${report.dependencies.profile.scanned} scanned, ${report.dependencies.profile.total} with lifecycle scripts, ${report.dependencies.profile.pending} unapproved`)
     console.log(`Upstream dependencies: ${report.dependencies.upstream.scanned} scanned, ${report.dependencies.upstream.withScripts} with lifecycle scripts (not a switch blocker)`)
   ' "$report"
+  # Compatibility is advisory. A version-range mismatch is reported and the
+  # switch proceeds: an engines range is a preference, not proof the candidate is
+  # unusable, and refusing here is what used to pin a deployment to one release.
+  # Only an unapproved lifecycle script still refuses, because that is an
+  # approval decision the operator asked to be consulted on.
+  local pending=0
   if [[ $status != pass ]]; then
-    node -e 'for (const failure of JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).failures) console.error(`  blocked: ${failure}`)' "$report" >&2
+    pending="$(node -e 'const r = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); process.stdout.write(String(r.dependencies?.profile?.pending ?? 0))' "$report" 2>/dev/null || printf 0)"
+    node -e 'for (const failure of JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).failures) console.error(`  warning: ${failure}`)' "$report" >&2
   fi
   cp -- "$report" "$root/.last-compat.json" 2>/dev/null || true
   if [[ -n ${upgrade_report:-} ]]; then cp -- "$report" "$upgrade_report"; fi
   rm -f -- "$report" "$approvals"
-  [[ $status == pass ]] || die "candidate $version failed the compatibility gate; live state is unchanged"
+  if (( ${pending:-0} != 0 )); then
+    die "candidate $version has ${pending} unapproved lifecycle script(s); approve each exact package@version first"
+  fi
+  if [[ $status != pass ]]; then
+    printf 'warning: DSH %s did not match every compatibility rule; continuing\n' "$version" >&2
+  fi
 }
 # Approve one exact installed package version, so a later upgrade to a different
 # version needs its own approval. This is the documented narrow approval step.
@@ -312,8 +324,11 @@ case "${1:-}" in
     if [[ ${DSH_AGENTS_HOME:-} == "$DSH_HOME/.agents" ]]; then
       mkdir -p -- "$DSH_AGENTS_HOME"
     fi
-    if [[ -z $active ]]; then
-      version=${DSH_INITIAL_VERSION:?set DSH_INITIAL_VERSION to an exact version}
+    # A fresh volume with no DSH_INITIAL_VERSION has no version yet. The image
+    # names none: the maintenance listener below reports the setup state and the
+    # console chooses one, so the deployment is not pinned to a release.
+    if [[ -z $active && -n ${DSH_INITIAL_VERSION:-} ]]; then
+      version=$DSH_INITIAL_VERSION
       exact "$version" || die 'set DSH_INITIAL_VERSION to an exact version'
       operation=initialize from= want=$version upgrade_phase=install
       status_file="$root/startup-status.json"
@@ -336,6 +351,9 @@ case "${1:-}" in
     flock -u 9
     exec 9>&-
     if [[ -z ${MAINTENANCE_ADDR:-} ]]; then
+      # Without the maintenance listener there is nothing to choose a version
+      # with, so say so instead of starting a Web process with an empty path.
+      [[ -n $active ]] || die 'no DSH version is selected; set DSH_INITIAL_VERSION or run with MAINTENANCE_ADDR so the console can choose one'
       exec node "$web" serve "$(bin "$active")"
     fi
     exec node "$lib/maintenance.mjs" "$web"
@@ -599,7 +617,7 @@ EOF
     lock
     [[ -n ${2:-$active} ]] || die 'usage: dsh-runtime compat VERSION (no version is selected)'
     compat_gate "${2:-$active}"
-    printf 'Compatibility gate passed for %s\n' "${2:-$active}"
+    printf 'Compatibility report for %s: version mismatches warn, unapproved lifecycle scripts refuse\n' "${2:-$active}"
     ;;
   inspect)
     # Report what a backup would contain, so an operator can judge size and
@@ -615,6 +633,9 @@ EOF
     '
     ;;
   versions) exec pnpm view --registry https://registry.npmjs.org @deepseek-ai/dsh versions --json ;;
+  # The published dist-tags, so the setup page can default to `latest` instead of
+  # whichever prerelease npm lists last.
+  dist-tags) exec pnpm view --registry https://registry.npmjs.org @deepseek-ai/dsh dist-tags --json ;;
   components)
     # What this image and this home actually contain, reported rather than
     # assumed: the management page must show the Node the container runs.
@@ -640,7 +661,13 @@ EOF
     cat /run/dsh-runtime/launch-url
     ;;
   health)
+    # A fresh volume waiting for a choice has no DSH Web yet. Reporting ready is
+    # what lets Compose finish starting so the console is reachable at all.
+    if [[ -e "${DSH_RUNTIME_RUN:-/run/dsh-runtime}/setup-pending" ]]; then
+      printf 'setup pending: no DSH version selected\n'
+      exit 0
+    fi
     exec node "$web" health
     ;;
-  *) die 'usage: dsh-runtime {serve|install VERSION|upgrade VERSION|select VERSION|rollback|verify|restore BACKUP_ID|check BACKUP_ID|backups|backup|approve PACKAGE@VERSION|audit|compat|inspect|status|components|versions|health|launch-url}' ;;
+  *) die 'usage: dsh-runtime {serve|install VERSION|upgrade VERSION|select VERSION|rollback|verify|restore BACKUP_ID|check BACKUP_ID|backups|backup|approve PACKAGE@VERSION|audit|compat|inspect|status|components|versions|dist-tags|health|launch-url}' ;;
 esac

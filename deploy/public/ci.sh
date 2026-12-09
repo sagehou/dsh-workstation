@@ -17,8 +17,29 @@ state="$PWD/.workstation"
 traefik_version="${WORKSTATION_CI_TRAEFIK_VERSION:-$(bash deploy/public/traefik-image.sh --default)}"
 traefik_image="$(bash deploy/public/traefik-image.sh "$traefik_version")"
 echo "Traefik under test: $traefik_version ($traefik_image)"
+# `--first-run` runs the same bootstrap and edge, then stops after proving the
+# console's first-run path: a fresh DSH_HOME asks for a version and starts DSH
+# once one is chosen. An empty initial version is what makes the Runtime wait.
+first_run=false
+case ${1:-} in
+  --first-run) first_run=true ;;
+  '') ;;
+  *) echo "usage: bash deploy/public/ci.sh [--first-run]" >&2; exit 2 ;;
+esac
+if [[ $first_run == true ]]; then
+  export CI_DSH_INITIAL_VERSION=''
+else
+  unset CI_DSH_INITIAL_VERSION
+fi
 compose_files=(-f compose.yml -f deploy/public/compose.ci.yml)
 compose() { docker compose --env-file .env.public "${compose_files[@]}" "$@"; }
+check() {
+  docker run --rm --ipc=host --network host --add-host workstation.test:127.0.0.1 \
+    -e CI_EDGE_SPKI -e NODE_EXTRA_CA_CERTS=/ci-edge.pem -v "$edge_dir/cert.pem:/ci-edge.pem:ro" \
+    -v "$PWD/deploy/public:/m0/public:ro" -v "$state/ci-state:/ci-state" \
+    -v "$PWD/evidence/ui:/ci-ui" \
+    workstation-ci-viewer node /m0/public/check.mjs "$1"
+}
 cleanup() {
   if (( $? != 0 )); then
     docker logs --tail=30 "$edge" 2>&1 || true
@@ -139,6 +160,29 @@ compose up -d --no-build --wait --wait-timeout 360
 docker network connect dsh-workstation_workstation "$edge"
 install -m 0600 "$state/edge/routes.yml" "$edge_dir/.routes.tmp"
 mv "$edge_dir/.routes.tmp" "$edge_dir/routes.yml"
+
+if [[ $first_run == true ]]; then
+  # Nothing has chosen a version, so the Runtime must be up and healthy but
+  # serving no DSH. Both halves matter: without the health state the stack would
+  # never finish starting, and without the missing launch URL the assertion
+  # would pass on a stack that silently installed something anyway.
+  compose exec -T runtime dsh-runtime health | grep -q 'setup pending' ||
+    { echo 'the Runtime did not report the first-run setup state' >&2; exit 1; }
+  if compose exec -T runtime sh -ec 'test -e /run/dsh-runtime/launch-url'; then
+    echo 'DSH started on a fresh volume before any version was chosen' >&2
+    exit 1
+  fi
+  if compose exec -T runtime sh -ec 'test -d /dsh-home/runtime/versions && test -n "$(ls -A /dsh-home/runtime/versions)"'; then
+    echo 'a version was installed before any version was chosen' >&2
+    exit 1
+  fi
+  echo 'First run: fresh volume waits, the Runtime stays healthy, and no DSH is serving'
+  check first-run
+  compose exec -T runtime sh -ec 'test -s /run/dsh-runtime/launch-url' ||
+    { echo 'no DSH launch URL after the first-run choice' >&2; exit 1; }
+  echo 'First run: the console offered a version, installing it started DSH'
+  exit 0
+fi
 
 running="$(compose ps --services --status running | sort | paste -sd ' ')"
 [[ $running == 'browser fixture gateway runtime' ]] || { echo "Unexpected running services: $running" >&2; exit 1; }
@@ -307,13 +351,6 @@ compose exec -T runtime node --input-type=module -e '
   console.log(`DSH serves HTTPS with the pinned Runtime CA on ${bind}:${port} and does not answer plaintext`)
 '
 node deploy/public/edge-probe.mjs "$traefik_version" "$edge_dir/cert.pem" workstation.test:443
-check() {
-  docker run --rm --ipc=host --network host --add-host workstation.test:127.0.0.1 \
-    -e CI_EDGE_SPKI -e NODE_EXTRA_CA_CERTS=/ci-edge.pem -v "$edge_dir/cert.pem:/ci-edge.pem:ro" \
-    -v "$PWD/deploy/public:/m0/public:ro" -v "$state/ci-state:/ci-state" \
-    -v "$PWD/evidence/ui:/ci-ui" \
-    workstation-ci-viewer node /m0/public/check.mjs "$1"
-}
 check gateway
 console_drill=0
 if [[ $ci_image_mode == release || ( $traefik_version == "$(bash deploy/public/traefik-image.sh --default)" && ${WORKSTATION_CI_SUBNETS:-default} == default ) ]]; then

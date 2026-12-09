@@ -9,7 +9,9 @@ const browser = await chromium.launch({ args: ['--ignore-certificate-errors-spki
 const phase = process.argv[2]
 const restore = phase === 'restore'
 let sidebarStep = ''
-const context = await browser.newContext(phase !== 'gateway' ? { storageState: '/ci-state/browser.json', locale: 'en-US' } : {})
+// A first run has no saved session yet: it must log in like a new operator.
+const anonymous = ['gateway', 'first-run'].includes(phase)
+const context = await browser.newContext(anonymous ? { locale: 'en-US' } : { storageState: '/ci-state/browser.json', locale: 'en-US' })
 const wait = (ms = 300) => new Promise(resolve => setTimeout(resolve, ms))
 async function until(description, attempt, ms = 28_000) {
   const limit = Date.now() + ms
@@ -206,6 +208,47 @@ try {
     await page.getByRole('link', { name: '浏览器', exact: true }).click()
     await page.getByRole('heading', { name: '浏览器控制', exact: true }).waitFor()
     console.log('Gateway: authenticated management routes, online backup, archive verification and browser controls')
+  }
+
+  // The first-run path. This is the only place the shipped default is exercised:
+  // a fresh DSH_HOME has no version, the console offers one, and choosing it
+  // installs and starts DSH without the image naming a release.
+  if (phase === 'first-run') {
+    await page.goto(root + '/mgmt')
+    await page.waitForURL('**/_auth/login?*')
+    await page.getByLabel('密码', { exact: true }).fill(password())
+    await submit(page, '验证密码', '/_auth/password')
+    await page.waitForURL('**/_auth/totp?*')
+    await page.getByLabel('动态验证码').fill(code())
+    await submit(page, '登录', '/_auth/totp')
+    await page.waitForURL('**/mgmt')
+
+    await page.getByRole('heading', { name: '首次运行：选择 DSH 版本', exact: true })
+      .waitFor({ timeout: 30_000 })
+    assert.equal((await page.locator('.active-version').innerText()).trim(), '未选择',
+      'a fresh volume already reported an active version')
+    const offered = await page.locator('#setup-version option').count()
+    assert.ok(offered > 0, 'the setup page offered no version')
+    const preselected = (await page.locator('#setup-version option:checked').innerText()).trim()
+    assert.match(preselected, /^\d+\.\d+\.\d+/, 'the setup page preselected no version')
+    console.log('First run: the console asked for a version instead of assuming one, offering ' + offered + ', preselecting ' + preselected)
+
+    // A cold install downloads DSH from npm, so allow minutes rather than the
+    // default thirty seconds.
+    const submitted = page.waitForResponse(
+      response => new URL(response.url()).pathname === '/mgmt/runtime' && response.request().method() === 'POST',
+      { timeout: 600_000 })
+    await page.getByRole('button', { name: '安装并启用', exact: true }).click()
+    const provisioned = await submitted
+    assert.equal(provisioned.status(), 303, 'the console refused to provision the chosen version')
+
+    await until('DSH to serve after the first-run choice', async () => {
+      const document = await context.request.get(root + '/')
+      return (await document.text()).includes('__DSH_BOOT__')
+    }, 300_000)
+    await page.goto(root + '/')
+    assert.ok((await page.content()).includes('__DSH_BOOT__'), 'DSH did not serve after the version was chosen')
+    console.log('First run: choosing a version started official DSH with no image-level default')
   }
 
   if (phase === 'upgrade' || phase === 'upgrade-failure') {

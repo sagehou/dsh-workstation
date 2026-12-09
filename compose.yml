@@ -99,7 +99,11 @@ services:
     <<: *runtime
     restart: "on-failure:5"
     environment:
-      DSH_INITIAL_VERSION: 0.2.2-rc.1
+      # Deliberately empty: a fresh volume has no DSH version until the operator
+      # chooses one on the console's first-run page (/mgmt). Set this to pin a
+      # version for an unattended deployment; an existing volume keeps its
+      # selection either way.
+      DSH_INITIAL_VERSION: ${DSH_INITIAL_VERSION:-}
       # Derived by deploy/network.sh from WORKSTATION_SUBNET. The default keeps
       # an existing deployment working without an override.
       DSH_BIND_IP: ${WORKSTATION_RUNTIME_IP:-172.30.241.2}
@@ -135,7 +139,7 @@ services:
   browser:
     # Chromium records the hostname in its persistent profile lock.
     hostname: dsh-workstation-chromium
-    image: lscr.io/linuxserver/chromium:075b0b99-ls64@sha256:6d2a8da6a45d4083a7287211a619ca29fdb518ebea0ef562c27392ba2f6698d2
+    image: lscr.io/linuxserver/chromium:latest
     restart: unless-stopped
     shm_size: 1gb
     environment:

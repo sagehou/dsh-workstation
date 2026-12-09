@@ -128,6 +128,29 @@
 {{end}}
 
 {{define "overview"}}
+{{if and (not .Runtime.Active) (not .Runtime.ReadError)}}
+<section class="panel setup-card" aria-labelledby="setup-title">
+  <div class="panel-heading"><h2 id="setup-title">首次运行：选择 DSH 版本</h2></div>
+  <p class="panel-body">这个数据卷还没有选择 DSH 版本。Runtime 正在等待选择，安装并启用后会自动启动。</p>
+  {{if .Versions.Values}}
+  <form class="setup-form" action="/mgmt/runtime" method="post" aria-labelledby="setup-title">
+    {{template "csrf" .CSRF}}
+    <div class="field">
+      <label for="setup-version">DSH 版本</label>
+      <select class="mono" id="setup-version" name="version" required>
+        {{range $i, $v := .Versions.Values}}<option value="{{$v}}"{{if eq $i 0}} selected{{end}}>{{$v}}{{if eq $v $.Versions.Latest}}（最新发布）{{end}}</option>{{end}}
+      </select>
+    </div>
+    <button class="button primary" type="submit" name="action" value="provision">安装并启用</button>
+  </form>
+  {{else}}
+  <p class="panel-message feedback error" role="alert">
+    {{if .Versions.Error}}无法获取已发布版本：{{.Versions.Error}}{{else}}暂无已发布版本信息。{{end}}
+  </p>
+  <a class="button" href="/mgmt">重新获取版本列表</a>
+  {{end}}
+</section>
+{{end}}
 <div class="dashboard">
   <section class="panel runtime-card">
     <div class="runtime-content">

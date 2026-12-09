@@ -1,4 +1,4 @@
-FROM node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
+FROM node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
 
 # Debian's default mirror and the public npm registry are both unreliable from
 # mainland China, where this image is built and deployed. The substitution is
@@ -16,7 +16,7 @@ RUN if [ -n "$DEBIAN_MIRROR" ]; then sed -i "s|deb.debian.org|$DEBIAN_MIRROR|g" 
     apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates git openssh-client python3 make g++ util-linux xdg-user-dirs=0.18-1 \
  && rm -rf /var/lib/apt/lists/* \
- && npm install --global ${NPM_REGISTRY:+--registry=$NPM_REGISTRY} --ignore-scripts --no-audit --no-fund pnpm@11.28.5 \
+ && npm install --global ${NPM_REGISTRY:+--registry=$NPM_REGISTRY} --ignore-scripts --no-audit --no-fund pnpm@11.29.0 \
  && install -d -o node -g node /dsh-home/.agents /workspace /backup /run/dsh-runtime /home/node/.config \
  && chown node:node /dsh-home \
  && printf '%s\n' 'XDG_DOCUMENTS_DIR="/workspace"' > /home/node/.config/user-dirs.dirs \

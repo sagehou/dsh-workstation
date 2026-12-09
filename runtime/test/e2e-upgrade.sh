@@ -39,7 +39,7 @@ status_field() {
 cat > "$stubs/pnpm" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ ${1:-} == --version ]]; then printf '11.28.5\n'; exit 0; fi
+if [[ ${1:-} == --version ]]; then printf '11.29.0\n'; exit 0; fi
 if [[ ${1:-} == view ]]; then printf '["0.2.2-rc.1","0.2.2-rc.5"]\n'; exit 0; fi
 dir=
 pkg=
@@ -154,17 +154,20 @@ wait "$web_pid"
 web_pid=
 pass locking 'Web and an online backup coexist; independent write commands are refused until Web exits'
 
-# --- 2. a bundle that pins another DSH blocks the switch --------------------
-if runtime_cmd upgrade 0.2.2-rc.5 >"$work/blocked.log" 2>&1; then
-  fail compat 'the upgrade was allowed although a bundle pins another DSH'
+# --- 2. a bundle declaring another DSH warns but no longer blocks -----------
+# Compatibility is advisory: the mismatch is named and the switch proceeds. An
+# unapproved lifecycle script is still a refusal, because that is an approval.
+if ! runtime_cmd upgrade 0.2.2-rc.5 >"$work/pinned.log" 2>&1; then
+  fail compat "a pinned bundle still blocked the switch: $(cat "$work/pinned.log")"
 fi
-grep -q 'requires DSH 0.2.2-rc.1' "$work/blocked.log" || fail compat "unexpected refusal: $(cat "$work/blocked.log")"
-expect compat "$(status_field phase)" compatibility
-expect compat "$(status_field result)" failed
-[[ $(status_field blockers) == *'dsh-drill-pin requires DSH 0.2.2-rc.1'* ]] || fail compat 'the progress record omitted the blocking bundle'
+grep -q 'requires DSH 0.2.2-rc.1' "$work/pinned.log" || fail compat "the mismatch was not reported: $(cat "$work/pinned.log")"
+grep -q 'warning:' "$work/pinned.log" || fail compat "the mismatch was not a warning: $(cat "$work/pinned.log")"
+expect compat "$(status_field result)" selected
+expect compat "$(runtime_cmd status | sed -n 's/^Active: //p')" 0.2.2-rc.5
+# Return to the initial version so the remaining sections start where they did.
+runtime_cmd select 0.2.2-rc.1 >/dev/null 2>&1 || fail compat 'could not return to 0.2.2-rc.1'
 expect compat "$(runtime_cmd status | sed -n 's/^Active: //p')" 0.2.2-rc.1
-grep -qx 'Installed: 0.2.2-rc.5' <(runtime_cmd status) || fail compat 'the candidate must be installed beside the active version'
-pass compat 'a Profile bundle pinning 0.2.2-rc.1 blocked 0.2.2-rc.5 and left the pointer alone'
+pass compat 'a Profile bundle pinning 0.2.2-rc.1 warned but no longer blocked 0.2.2-rc.5'
 
 # --- 3. unapproved lifecycle scripts block, approval unblocks --------------
 rm -rf "$home/profiles/web/node_modules/dsh-drill-pin"
@@ -205,8 +208,12 @@ fi
 expect backup "$(runtime_cmd status | sed -n 's/^Active: //p')" 0.2.2-rc.1
 expect backup "$(status_field phase)" backup
 expect backup "$(status_field result)" failed
-[[ "$(find "$backup" -name '*.tgz' -printf '%f\n')" == "dsh-home.$online_id.tgz" ]] ||
-  fail backup 'the partial archive was left in the backup directory'
+# A partial archive is one with no manifest beside it. Earlier sections write
+# real backups, so counting archives would no longer mean anything; pairing each
+# archive with its manifest is what "the failure left nothing behind" means.
+partial="$(find "$backup" -name '*.tgz' -printf '%f\n' | sed 's/\.tgz$//' |
+  while read -r base; do [[ -f $backup/$base.json ]] || printf '%s\n' "$base"; done)"
+[[ -z $partial ]] || fail backup "a partial archive was left in the backup directory: $partial"
 if runtime_cmd verify >"$work/uncommitted.log" 2>&1; then
   fail backup 'verify accepted a transaction that failed before switching'
 fi

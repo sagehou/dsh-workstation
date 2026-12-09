@@ -2,13 +2,25 @@
 import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
 import { timingSafeEqual } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { BACKUP_ID, VERSION, manageWeb } from './managed-web.mjs'
 
 const ADDR = process.env.MAINTENANCE_ADDR ?? '127.0.0.1:8099'
+// A fresh DSH_HOME has no selected version. The image names none, so the
+// operator chooses one on the console; until then this listener is the only
+// thing running and the marker tells `dsh-runtime health` to report ready.
+const RUN_DIR = process.env.DSH_RUNTIME_RUN ?? '/run/dsh-runtime'
+const SETUP_MARKER = join(RUN_DIR, 'setup-pending')
+const SELECTION = join(process.env.DSH_HOME ?? '/dsh-home', 'runtime', 'selection')
+
+function hasSelection () {
+  try { return VERSION.test(readFileSync(SELECTION, 'utf8').trim().split(/\s+/)[0]) } catch { return false }
+}
+
+let setup = !hasSelection()
 const SECRET_FILE = process.env.MAINTENANCE_SECRET ?? '/run/secrets/maintenance'
-const RUNTIME = '/usr/local/bin/dsh-runtime'
+const RUNTIME = process.env.DSH_RUNTIME_BIN ?? "/usr/local/bin/dsh-runtime"
 const TIMEOUT_MS = Number(process.env.MAINTENANCE_TIMEOUT_MS ?? 600_000)
 
 let secret = ''
@@ -38,6 +50,7 @@ function argvFor (action, args) {
     }
     case 'components':
     case 'versions':
+    case 'dist-tags':
     case 'backup': return [action]
     default: throw Error('unknown action')
   }
@@ -84,7 +97,10 @@ function run (argv, supervised = false) {
   })
 }
 
-const launcher = process.argv[2]
+// The launcher is passed by `dsh-runtime serve`. Defaulting it to the Web module
+// beside this file keeps a supervised start working when the listener is the
+// only thing running, which is exactly the first-run case.
+const launcher = process.argv[2] ?? new URL('./web.mjs', import.meta.url).pathname
 const managed = launcher ? manageWeb(join(process.env.DSH_HOME, 'runtime'), launcher, run, shutdown) : null
 let backups = 0
 let stopping = false
@@ -107,6 +123,29 @@ const server = createServer(async (req, res) => {
   let parsed = {}
   try { parsed = body === '' ? {} : JSON.parse(body) } catch { return respond(res, 400, { error: 'BAD_JSON' }) }
   const action = String(parsed?.action ?? '')
+  // First run: install the chosen version, make it active, start DSH. Both
+  // commands are supervised so they inherit the serving lock this process holds.
+  if (action === 'provision') {
+    const version = parsed.args?.version
+    if (typeof version !== 'string' || version.length > 96 || !VERSION.test(version)) {
+      return respond(res, 400, { error: 'INVALID_VERSION' })
+    }
+    if (!setup) return respond(res, 409, { error: 'VERSION_ACTIVE' })
+    if (!managed || stopping) return respond(res, 503, { error: 'PROVISION_UNAVAILABLE' })
+    if (backups) return respond(res, 409, { error: 'UPGRADE_BUSY' })
+    const installed = await run(['install', version], true)
+    if (installed.code !== 0) return respond(res, 200, { action, argv: ['install', version], ok: false, ...installed })
+    const selected = await run(['select', version], true)
+    if (selected.code !== 0) return respond(res, 200, { action, argv: ['select', version], ok: false, ...selected })
+    try {
+      await managed.start()
+    } catch {
+      return respond(res, 200, { action, ok: false, stderr: 'DSH did not start after the version was chosen' })
+    }
+    setup = false
+    rmSync(SETUP_MARKER, { force: true })
+    return respond(res, 200, { action, argv: ['install', version], ok: true, stdout: selected.stdout })
+  }
   if (action === 'upgrade' || action === 'restore') {
     const version = parsed.args?.version
     if (action === 'upgrade' && (typeof version !== 'string' || version.length > 96 || !VERSION.test(version))) {
@@ -143,6 +182,7 @@ const server = createServer(async (req, res) => {
 function shutdown(code) {
   if (stopping) return
   stopping = true
+  rmSync(SETUP_MARKER, { force: true })
   if (server.listening) server.close()
   for (const stop of commands) stop()
   void managed?.stop()
@@ -151,10 +191,17 @@ function shutdown(code) {
 
 process.on('SIGTERM', () => shutdown(0))
 process.on('SIGINT', () => shutdown(0))
-await managed?.start().catch(() => {
-  console.error('maintenance: DSH could not start')
-  shutdown(1)
-})
+if (setup) {
+  try { mkdirSync(RUN_DIR, { recursive: true }) } catch {}
+  writeFileSync(SETUP_MARKER, '1\n')
+  console.log('maintenance: setup pending; no DSH version is selected')
+} else {
+  await managed?.start().catch(() => {
+    console.error('maintenance: DSH could not start')
+    shutdown(1)
+  })
+  rmSync(SETUP_MARKER, { force: true })
+}
 const [host, port] = ADDR.split(':')
 if (!stopping) {
   server.listen(Number(port), host, () => {

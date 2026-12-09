@@ -71,6 +71,7 @@ var auditLabels = map[string]string{
 	"runtime_verify": "校验备份", "runtime_verify_failed": "备份校验失败", "runtime_verify_denied": "备份校验被拒绝",
 	"runtime_restore": "发起 DSH 数据恢复", "runtime_restore_denied": "DSH 数据恢复未受理",
 	"runtime_upgrade": "发起 DSH 升级", "runtime_upgrade_denied": "DSH 升级未受理",
+	"runtime_provision": "安装并启用 DSH", "runtime_provision_failed": "安装并启用 DSH 失败", "runtime_provision_denied": "安装并启用 DSH 被拒绝",
 	"browser_takeover": "接管浏览器", "browser_grant": "移交浏览器控制权", "browser_release": "允许 Agent 控制浏览器",
 	"browser_record_start": "开始录制浏览器步骤", "browser_record_stop": "停止录制浏览器步骤",
 	"browser_record_denied": "录制操作被拒绝",
