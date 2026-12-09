@@ -350,6 +350,13 @@ case "${1:-}" in
     # Backups may take the state lock while Web holds the serving lock.
     flock -u 9
     exec 9>&-
+    # A fresh volume holds no DSH, so nothing needs the serving lock: the
+    # console's provision command has to acquire it to install and select. Web
+    # startups keep it, which is what stops a second process from serving.
+    if [[ -z $active ]]; then
+      flock -u 8
+      exec 8>&-
+    fi
     if [[ -z ${MAINTENANCE_ADDR:-} ]]; then
       # Without the maintenance listener there is nothing to choose a version
       # with, so say so instead of starting a Web process with an empty path.

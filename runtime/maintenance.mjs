@@ -90,8 +90,12 @@ function run (argv, supervised = false) {
       resolve({ code, stdout: out.slice(0, 64 * 1024), stderr: err.slice(0, 16 * 1024) })
     }
     child.once('close', done)
-    child.once('error', () => {
-      err = 'could not start the Runtime command'
+    child.once('error', error => {
+      // Record why the spawn failed. Without this the caller only sees a zero
+      // exit code and cannot tell a missing descriptor from a refused command.
+      const reason = String(error?.code ?? error?.message ?? error)
+      console.error('maintenance: could not start dsh-runtime ' + argv.join(' ') + ': ' + reason)
+      err = 'could not start the Runtime command: ' + reason
       done(-1)
     })
   })
@@ -133,9 +137,12 @@ const server = createServer(async (req, res) => {
     if (!setup) return respond(res, 409, { error: 'VERSION_ACTIVE' })
     if (!managed || stopping) return respond(res, 503, { error: 'PROVISION_UNAVAILABLE' })
     if (backups) return respond(res, 409, { error: 'UPGRADE_BUSY' })
-    const installed = await run(['install', version], true)
+    // Not supervised: there is no serving lock to pass on yet, because a fresh
+    // volume never took one. The supervised form hands descriptor 8 to the child
+    // and spawning fails when the parent does not hold it.
+    const installed = await run(['install', version], false)
     if (installed.code !== 0) return respond(res, 200, { action, argv: ['install', version], ok: false, ...installed })
-    const selected = await run(['select', version], true)
+    const selected = await run(['select', version], false)
     if (selected.code !== 0) return respond(res, 200, { action, argv: ['select', version], ok: false, ...selected })
     try {
       await managed.start()
