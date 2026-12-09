@@ -261,7 +261,12 @@ try {
       { timeout: 600_000 })
     await page.getByRole('button', { name: '安装并启用', exact: true }).click()
     const provisioned = await submitted
-    assert.equal(provisioned.status(), 303, 'the console refused to provision the chosen version')
+    // The console reports a Runtime refusal on its own page, so the response body
+    // is what names an error code such as PROVISION_UNAVAILABLE.
+    const provisionBody = await provisioned.text().catch(() => '')
+    const detail = /(PROVISION_UNAVAILABLE|INVALID_VERSION|VERSION_ACTIVE|UPGRADE_BUSY|无法安装并启用[^<]*)/.exec(provisionBody)?.[0] ?? ''
+    assert.equal(provisioned.status(), 303,
+      'the console refused to provision the chosen version (' + provisioned.status() + ' ' + detail + ')')
 
     await until('DSH to serve after the first-run choice', async () => {
       const document = await context.request.get(root + '/')
