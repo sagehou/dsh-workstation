@@ -683,6 +683,12 @@ try {
     console.log('The backup page drops the obsolete restore status after offline recovery')
   }
 } catch (error) {
+  // Screenshot the failure, so the artifact shows the page the assertion was
+  // looking at instead of only naming a selector.
+  try {
+    await context.pages()[0]?.screenshot({ path: '/ci-ui/' + phase + '-failure.png', fullPage: true })
+    console.error(phase + ': URL at failure ' + (context.pages()[0]?.url() ?? 'none'))
+  } catch {}
   // Playwright's request call log can contain Cookie or Authorization headers.
   const message = String(error?.message).split('\n', 1)[0]
   console.error(phase + (sidebarStep ? ' (' + sidebarStep + ')' : '') + ': ' + message.replace(/([?#]token=)[^\s"']+/gi, '$1[redacted]'))
