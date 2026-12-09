@@ -196,7 +196,15 @@ if [[ $first_run == true ]]; then
   printf 'First run: anonymous /mgmt -> %s %s\n' \
     "$(curlhere -o /dev/null -w '%{http_code}' https://workstation.test/mgmt)" \
     "$(curlhere -o /dev/null -D - https://workstation.test/mgmt | sed -n 's/^[Ll]ocation: //p' | tr -d '\r')"
-  check first-run
+  if ! check first-run; then
+    # The browser probe reports only its own last step. The Runtime is what
+    # installed and started DSH, so its log is what explains a failure there.
+    echo '--- runtime log after the first-run attempt ---' >&2
+    compose logs --no-color --tail=120 runtime >&2 || true
+    echo '--- runtime versions and selection ---' >&2
+    compose exec -T runtime sh -ec 'ls -la /dsh-home/runtime/versions 2>&1; cat /dsh-home/runtime/selection 2>&1' >&2 || true
+    exit 1
+  fi
   compose exec -T runtime sh -ec 'test -s /run/dsh-runtime/launch-url' ||
     { echo 'no DSH launch URL after the first-run choice' >&2; exit 1; }
   echo 'First run: the console offered a version, installing it started DSH'
