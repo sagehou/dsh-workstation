@@ -191,15 +191,19 @@ if [[ $first_run == true ]]; then
     exit 1
   fi
   echo 'First run: fresh volume waits, the Runtime stays healthy, and no DSH is serving'
-  # Report what the edge answers for an anonymous console request, so a browser
-  # that lands on an empty page names the cause instead of only timing out.
-  # curlhere resolves the name itself; without -H Host the request carries the
-  # right host already, so a 404 here means the console route is genuinely absent.
-  printf 'First run: anonymous /mgmt -> %s %s\n' \
-    "$(curlhere -o /dev/null -w '%{http_code}' -H 'Accept: text/html' https://workstation.test/mgmt)" \
-    "$(curlhere -o /dev/null -D - -H 'Accept: text/html' https://workstation.test/mgmt | sed -n 's/^[Ll]ocation: //p' | tr -d '\r')"
-  # Collect the Runtime evidence before the probe, because the probe's failure
-  # ends this script and the cleanup trap then removes the containers.
+  # Traefik reloads its file provider asynchronously, so the console route can
+  # answer 404 for a moment after the routes file lands. Wait for it here, where
+  # a timeout names the observed status, instead of retrying inside the browser
+  # probe where the only symptom is an empty page.
+  console_status=
+  for _ in $(seq 1 30); do
+    console_status="$(curlhere -o /dev/null -w '%{http_code}' -H 'Accept: text/html' https://workstation.test/mgmt || true)"
+    [[ $console_status == 303 ]] && break
+    sleep 2
+  done
+  [[ $console_status == 303 ]] ||
+    { echo "the console route never redirected an anonymous visit (last status: ${console_status:-none})" >&2; exit 1; }
+  echo 'First run: the edge redirects an anonymous console visit to the login page'
   if ! check first-run; then
     # Capture after the failure and before exiting: the cleanup trap runs on exit
     # and removes the containers that hold this evidence. Each capture tolerates
@@ -215,7 +219,6 @@ if [[ $first_run == true ]]; then
   echo 'First run: the console offered a version, installing it started DSH'
   exit 0
 fi
-
 
 running="$(compose ps --services --status running | sort | paste -sd ' ')"
 [[ $running == 'browser fixture gateway runtime' ]] || { echo "Unexpected running services: $running" >&2; exit 1; }
@@ -509,28 +512,15 @@ if [[ $console_drill == 1 ]]; then
     printf "%s" "{\"name\":\"dsh-drill-pin\",\"version\":\"1.0.0\",\"engines\":{\"dsh\":\"'"$CI_DSH_FROM"'\"}}" \
       > "$dir/node_modules/dsh-drill-pin/package.json"
   '
-  # Assert the advisory behaviour from inside the Runtime, where the module and
-  # the DSH_HOME both are. It reads the same state the serving process holds and
-  # needs no lock, so the stack keeps running for the console probe.
-  if ! compose exec -T runtime node -e '
-    const { execFileSync } = require("node:child_process")
-    const [candidate] = process.argv.slice(1)
-    let report
-    try {
-      report = JSON.parse(execFileSync("node", ["/usr/local/lib/dsh-runtime/compat.mjs", "check",
-        "--dsh-home", "/dsh-home", "--candidate", candidate], { encoding: "utf8" }))
-    } catch (error) {
-      // The check exits non-zero when it reports failures, which is the case
-      // under test; the report is still on stdout.
-      report = JSON.parse(String(error.stdout ?? "{}"))
-    }
-    const mismatch = (report.failures ?? []).find(failure => /requires DSH/.test(failure))
-    if (!mismatch) { console.error("no engines mismatch was reported: " + JSON.stringify(report.failures ?? [])); process.exit(1) }
-    console.log("Advisory mismatch reported: " + mismatch)
-  ' "$CI_UPGRADE_TARGET"; then
-    echo 'the pin mismatch was not reported' >&2
-    exit 1
-  fi
+  # The compatibility report names the mismatch. `dsh-runtime compat` would take
+  # the state lock the serving process holds, so call the module it wraps: same
+  # check, no lock, and the stack keeps running for the console probe below.
+  # A mismatch makes the check exit non-zero, which under pipefail would fail the
+  # pipeline even when grep matched. Capture first, then assert on the text.
+  compat_report="$(compose exec -T runtime node /usr/local/lib/dsh-runtime/compat.mjs check \
+    --dsh-home /dsh-home --candidate "$CI_UPGRADE_TARGET" 2>&1 || true)"
+  grep -q 'requires DSH' <<<"$compat_report" ||
+    { printf 'the pinned engines range was not reported as a mismatch:\n%s\n' "$compat_report" >&2; exit 1; }
   compose exec -T runtime rm -rf /dsh-home/profiles/drill-gate
   compose exec -T runtime sh -ec '
     cd /dsh-home
