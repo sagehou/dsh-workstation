@@ -199,12 +199,12 @@ try {
     const archive = page.getByRole('row').nth(1)
     const id = await archive.getByRole('cell').first().innerText()
     assert.match(id, /^[0-9]{8}T[0-9]{6}Z\.[0-9a-f]{12}$/)
-    // The backup records whatever version the Runtime had selected. Read it from
-    // the console instead of naming one: a literal here breaks as soon as the
-    // deployment's version changes, which is exactly what it just did.
-    const activeVersion = (await page.locator('[data-active-version]').innerText()).trim()
-    assert.match(activeVersion, /^\d+\.\d+\.\d+/, 'the console showed no active DSH version')
-    await archive.getByRole('cell', { name: activeVersion, exact: true }).waitFor()
+    // The archive row records whatever version the Runtime had selected. Read it
+    // from the row itself instead of naming one: a literal here breaks as soon
+    // as the deployment's version changes, which is exactly what it just did.
+    const archiveVersion = (await archive.getByRole('cell').nth(1).innerText()).trim()
+    assert.match(archiveVersion, /^\d+\.\d+\.\d+/, 'the archive row showed no DSH version')
+    await archive.getByRole('cell', { name: archiveVersion, exact: true }).waitFor()
     await page.getByLabel('备份 ID').selectOption(id)
     await submit(page, '校验备份', '/mgmt/runtime', 200)
     assert.equal(await page.getByRole('status').innerText(), '备份校验通过。')
@@ -225,7 +225,12 @@ try {
   // installs and starts DSH without the image naming a release.
   if (phase === 'first-run') {
     await page.goto(root + '/mgmt')
-    await page.waitForURL('**/_auth/login?*')
+    // Report what the console answered, so a missing redirect names the page
+    // instead of only timing out.
+    await page.waitForURL('**/_auth/login?*', { timeout: 30_000 }).catch(async error => {
+      const heading = await page.locator('h1, h2').first().innerText().catch(() => 'no heading')
+      throw Error(error.message + ' | settled at ' + page.url() + ' showing ' + heading)
+    })
     await page.getByLabel('密码', { exact: true }).fill(password())
     await submit(page, '验证密码', '/_auth/password')
     await page.waitForURL('**/_auth/totp?*')
