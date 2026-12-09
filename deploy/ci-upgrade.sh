@@ -22,8 +22,11 @@ pass() { printf 'upgrade-drill %s: %s\n' "$1" "$2"; }
 fail() { printf 'upgrade-drill %s FAILED: %s\n' "$1" "$2" >&2; exit 1; }
 expect() { [[ $2 == "$3" ]] || fail "$1" "expected $3, got $2"; }
 
-FROM=0.2.2-rc.1
-TO=0.2.2-rc.5
+# FROM and TO are resolved from the running Runtime instead of being
+# hardcoded: a drill that asserted literals would stop testing the switch
+# the moment the image's initial version changed.
+FROM=
+TO=
 INTERNAL=/dsh-home/profiles/web
 # A synthetic Profile for the gate cases. DSH scans every directory under
 # profiles/, so a separate one is enough to exercise the gate.
@@ -44,6 +47,13 @@ done
 node deploy/check-preview.mjs || fail initial 'the preview did not become ready'
 first_image="$(docker inspect --format '{{.Image}}' "$(compose ps -q runtime)")"
 first_container="$(compose ps -q runtime)"
+FRESH_VERSION="$(active)"
+[[ -n $FRESH_VERSION ]] || fail initial 'the Runtime reported no active version after bring-up'
+FROM="$FRESH_VERSION"
+case "$FROM" in
+  0.2.2-rc.1) TO=0.2.2-rc.5 ;;
+  *) TO=0.2.2-rc.1 ;;
+esac
 # Freeze the exact image so an image rollback can recreate without a rebuild.
 docker tag "$first_image" dsh-workstation-runtime:rollback-drill
 compose exec -T runtime sh -ec 'printf workspace-v1 > /workspace/.persistence'
@@ -54,7 +64,7 @@ pass initial 'preview ready; Runtime image captured for the image-rollback step'
 compose stop runtime
 compose run --rm --no-deps -T --entrypoint bash \
   -v "$PWD/prototypes/m0/runtime/fixture:/fixture:ro" maintenance -ec '
-    source=/dsh-home/runtime/versions/0.2.2-rc.1/node_modules/.bin/dsh
+    source=/dsh-home/runtime/versions/'"$FROM"'/node_modules/.bin/dsh
     mkdir -p /dsh-home/local-bundles/dsh-m0-persistence-probe
     cp /fixture/* /dsh-home/local-bundles/dsh-m0-persistence-probe/
     "$source" plugin --profile web add --save-exact --ignore-scripts --ignore-workspace-root-check \
@@ -84,9 +94,9 @@ workspace_id="$(sed -n 's/^Workspace registration: //p' <<<"$workspace_out")"
 [[ -n $workspace_id ]] || fail persistence 'no workspace was registered'
 pass persistence 'registered the default workspace, mounted a Profile Bundle and read user/shared/project skills'
 
-# 1. An installed Profile bundle that pins another DSH version blocks the
-#    switch. This is the real production constraint: the Workstation Bundle
-#    declares engines.dsh, so DSH cannot move without a matching Bundle.
+# 1. An installed Profile bundle that declares another DSH version is reported
+#    but no longer blocks the switch: compatibility is advisory, so this step
+#    proves the warning is emitted and the upgrade still completes.
 #
 #    The synthetic bundle goes in its own Profile so the real one is never
 #    mutated: the readiness probe runs against live Profile data, and corrupting
@@ -100,17 +110,19 @@ in_image '
   printf %s "{\"name\":\"dsh-drill-pin\",\"version\":\"1.0.0\",\"engines\":{\"dsh\":\"'"$FROM"'\"}}" \
     > '"$GATE"'/node_modules/dsh-drill-pin/package.json
 '
-# Remove the candidate if an earlier drill left it installed, so this step
-# proves a blocked upgrade still installs the candidate beside the active one.
+# Remove the candidate if an earlier drill left it installed, so this step starts
+# from "active FROM, TO not installed".
 in_image 'rm -rf /dsh-home/runtime/versions/'"$TO"
 compose stop runtime
-tool upgrade "$TO" >/tmp/blocked.log 2>&1 && fail compat 'a bundle pinning another DSH did not block the upgrade'
-grep -q "requires DSH $FROM" /tmp/blocked.log || fail compat "unexpected refusal: $(cat /tmp/blocked.log)"
+tool upgrade "$TO" >/tmp/pinned.log 2>&1 ||
+  fail compat "a bundle pinning another DSH still blocked the upgrade: $(cat /tmp/pinned.log)"
+grep -q "requires DSH $FROM" /tmp/pinned.log || fail compat "the mismatch was not reported: $(cat /tmp/pinned.log)"
+grep -q 'warning:' /tmp/pinned.log || fail compat "the mismatch was not a warning: $(cat /tmp/pinned.log)"
+expect compat "$(active)" "$TO"
+# Return to FROM so the remaining steps start from the documented state.
+tool rollback >/tmp/warn-rollback.log 2>&1 || fail compat "the pointer rollback failed: $(cat /tmp/warn-rollback.log)"
 expect compat "$(active)" "$FROM"
-tool status | grep -qx "Installed: $TO" || fail compat 'the candidate must be installed beside the active version'
-in_image '! test -f /dsh-home/runtime/audit.jsonl || ! grep -q switched /dsh-home/runtime/audit.jsonl' ||
-  fail compat 'a blocked upgrade recorded a switch'
-pass compat "a bundle pinning $FROM blocked $TO; the pointer and the audit log are unchanged"
+pass compat "a bundle pinning $FROM warned but no longer blocked $TO"
 
 # 2. Unapproved Profile lifecycle scripts block by exact package identity.
 in_image '

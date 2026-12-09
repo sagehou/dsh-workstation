@@ -13,7 +13,7 @@ docker load -i dsh-workstation-runtime.tar.gz
 docker compose -f compose.preview.yml up -d --no-build --wait --wait-timeout 360
 ```
 
-A fresh DSH_HOME volume installs official DSH `0.2.2-rc.1` by default. The image supplies the Runtime. `DSH_INITIAL_VERSION` applies only to a fresh volume. An existing volume keeps its selected version.
+A fresh DSH_HOME volume has no DSH version: the image supplies the Runtime and nothing else. Open the console at `/mgmt` and pick a release on the first-run page; the Runtime stays up and starts DSH once you do. Set `DSH_INITIAL_VERSION` only for an unattended deployment that must not ask; it applies only to a fresh volume, and an existing volume keeps its selected version.
 
 ## 2. Connect via SSH
 

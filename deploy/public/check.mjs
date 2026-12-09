@@ -7,9 +7,14 @@ import { code, password } from './otp.mjs'
 const root = 'https://workstation.test'
 const browser = await chromium.launch({ args: ['--ignore-certificate-errors-spki-list=' + process.env.CI_EDGE_SPKI] })
 const phase = process.argv[2]
+if (phase === 'upgrade' && !process.env.CI_UPGRADE_TARGET) {
+  throw Error('set CI_UPGRADE_TARGET for the upgrade phase')
+}
 const restore = phase === 'restore'
 let sidebarStep = ''
-const context = await browser.newContext(phase !== 'gateway' ? { storageState: '/ci-state/browser.json', locale: 'en-US' } : {})
+// A first run has no saved session yet: it must log in like a new operator.
+const anonymous = ['gateway', 'first-run'].includes(phase)
+const context = await browser.newContext(anonymous ? { locale: 'en-US' } : { storageState: '/ci-state/browser.json', locale: 'en-US' })
 const wait = (ms = 300) => new Promise(resolve => setTimeout(resolve, ms))
 async function until(description, attempt, ms = 28_000) {
   const limit = Date.now() + ms
@@ -167,6 +172,8 @@ try {
     console.log('WebAuthn: native browser registration with a resident, user-verified credential')
 
     await page.goto(root + '/mgmt')
+    // The console keeps the URL it was opened at and renders the overview there,
+    // so the assertion must not depend on a redirect back to /mgmt.
     await page.getByRole('heading', { name: '概览', exact: true }).waitFor()
     await page.getByRole('rowheader', { name: 'Gateway', exact: true }).waitFor()
     await page.getByRole('heading', { name: '已安装的版本', exact: true }).waitFor()
@@ -192,7 +199,12 @@ try {
     const archive = page.getByRole('row').nth(1)
     const id = await archive.getByRole('cell').first().innerText()
     assert.match(id, /^[0-9]{8}T[0-9]{6}Z\.[0-9a-f]{12}$/)
-    await archive.getByRole('cell', { name: '0.2.2-rc.1', exact: true }).waitFor()
+    // The archive row records whatever version the Runtime had selected. Read it
+    // from the row itself instead of naming one: a literal here breaks as soon
+    // as the deployment's version changes, which is exactly what it just did.
+    const archiveVersion = (await archive.getByRole('cell').nth(1).innerText()).trim()
+    assert.match(archiveVersion, /^\d+\.\d+\.\d+/, 'the archive row showed no DSH version')
+    await archive.getByRole('cell', { name: archiveVersion, exact: true }).waitFor()
     await page.getByLabel('备份 ID').selectOption(id)
     await submit(page, '校验备份', '/mgmt/runtime', 200)
     assert.equal(await page.getByRole('status').innerText(), '备份校验通过。')
@@ -208,7 +220,74 @@ try {
     console.log('Gateway: authenticated management routes, online backup, archive verification and browser controls')
   }
 
-  if (phase === 'upgrade' || phase === 'upgrade-failure') {
+  // The first-run path. This is the only place the shipped default is exercised:
+  // a fresh DSH_HOME has no version, the console offers one, and choosing it
+  // installs and starts DSH without the image naming a release.
+  if (phase === 'first-run') {
+    // The edge reloads its routes as the stack settles, so an early request can
+    // arrive before the console route exists. Retry until the visitor is on the
+    // login screen; a persistent failure still names the page it settled on.
+    let settled = false
+    for (let attempt = 0; attempt < 20 && !settled; attempt++) {
+      if (attempt) await wait(3000)
+      await page.goto(root + '/mgmt').catch(() => {})
+      settled = page.url().includes('/_auth/login') || (await page.getByLabel('密码', { exact: true }).count()) > 0
+    }
+    if (!settled) {
+      const heading = await page.locator('h1, h2').first().innerText().catch(() => 'no heading')
+      throw Error('not at the login screen: settled at ' + page.url() + ' showing ' + heading)
+    }
+    await page.getByLabel('密码', { exact: true }).fill(password())
+    await submit(page, '验证密码', '/_auth/password')
+    await page.waitForURL('**/_auth/totp?*')
+    await page.getByLabel('动态验证码').fill(code())
+    await submit(page, '登录', '/_auth/totp')
+    await page.waitForURL('**/mgmt')
+
+    await page.getByRole('heading', { name: '首次运行：选择 DSH 版本', exact: true })
+      .waitFor({ timeout: 30_000 })
+    assert.equal((await page.locator('.active-version').innerText()).trim(), '未选择',
+      'a fresh volume already reported an active version')
+    const offered = await page.locator('#setup-version option').count()
+    assert.ok(offered > 0, 'the setup page offered no version')
+    const preselected = (await page.locator('#setup-version option:checked').innerText()).trim()
+    assert.match(preselected, /^\d+\.\d+\.\d+/, 'the setup page preselected no version')
+    console.log('First run: the console asked for a version instead of assuming one, offering ' + offered + ', preselecting ' + preselected)
+
+    // A cold install downloads DSH from npm, so allow minutes rather than the
+    // default thirty seconds.
+    // Record the request itself as well as the response: a button that never
+    // submits and a request that never answers look identical otherwise.
+    page.on('request', request => {
+      if (new URL(request.url()).pathname === '/mgmt/runtime' && request.method() === 'POST') {
+        console.log('First run: submitted the setup form')
+      }
+    })
+    const submitted = page.waitForResponse(
+      response => new URL(response.url()).pathname === '/mgmt/runtime' && response.request().method() === 'POST',
+      { timeout: 600_000 })
+    await page.getByRole('button', { name: '安装并启用', exact: true }).click()
+    const provisioned = await submitted
+    // The console reports a Runtime refusal on its own page, so the response body
+    // is what names an error code such as PROVISION_UNAVAILABLE.
+    const provisionBody = await provisioned.text().catch(() => '')
+    const detail = /(PROVISION_UNAVAILABLE|INVALID_VERSION|VERSION_ACTIVE|UPGRADE_BUSY|无法安装并启用[^<]*)/.exec(provisionBody)?.[0] ?? ''
+    assert.equal(provisioned.status(), 303,
+      'the console refused to provision the chosen version (' + provisioned.status() + ' ' + detail + ')')
+
+    // Go through the same entry point every other phase uses. Plain `/` is the
+    // DSH app, not the Gateway's launch handshake, so it answers before the
+    // session cookie exists.
+    await until('DSH to serve after the first-run choice', async () => {
+      await page.goto(root + '/_auth/dsh', { waitUntil: 'domcontentloaded' }).catch(() => {})
+      const html = await page.content().catch(() => '')
+      return html.includes('__DSH_BOOT__')
+    }, 300_000)
+    assert.ok((await page.content()).includes('__DSH_BOOT__'), 'DSH did not serve after the version was chosen')
+    console.log('First run: choosing a version started official DSH with no image-level default')
+  }
+
+  if (phase === 'upgrade') {
     const path = '/mgmt/upgrade'
     await page.goto(root + '/mgmt')
     await page.getByRole('link', { name: '升级 DSH', exact: true }).click()
@@ -219,25 +298,18 @@ try {
       await factor.fill(code())
       await submit(page, '验证动态验证码', '/_auth/stepup')
     }
-    await version.fill('0.2.2-rc.5')
+    await version.fill(process.env.CI_UPGRADE_TARGET)
     await submit(page, '开始升级', path)
     await page.waitForURL(root + '/mgmt')
     const status = page.locator('[data-upgrade]')
     await status.locator('[data-upgrade-progress]').waitFor()
     assert.match(await status.locator('[role=status]').innerText(), /进行中/)
-    const rejected = phase === 'upgrade-failure'
-    await status.and(page.locator(rejected ? '[data-result="failed"]' : '[data-result="verified"],[data-result="migrated"]'))
+    await status.and(page.locator('[data-result="verified"],[data-result="migrated"]'))
       .waitFor({ timeout: 180_000 })
-    if (rejected) {
-      await page.getByText('失败 · 检查插件与依赖兼容性', { exact: true }).waitFor()
-      await page.locator('[data-upgrade-details] summary').click()
-      assert.match(await page.locator('[data-upgrade-blockers]').innerText(), /dsh-drill-pin requires DSH/)
-    } else {
-      assert.equal(await page.locator('[data-active-version]').innerText(), '0.2.2-rc.5')
-      assert.match(await page.locator('[data-upgrade-backup]').innerText(), /\d{8}T\d{6}Z\.[0-9a-f]{12}/)
-      const open = await context.request.get(root + '/_auth/dsh')
-      assert.ok(open.ok() && (await open.text()).includes('__DSH_BOOT__'))
-    }
+    assert.equal(await page.locator('[data-active-version]').innerText(), process.env.CI_UPGRADE_TARGET)
+    assert.match(await page.locator('[data-upgrade-backup]').innerText(), /\d{8}T\d{6}Z\.[0-9a-f]{12}/)
+    const open = await context.request.get(root + '/_auth/dsh')
+    assert.ok(open.ok() && (await open.text()).includes('__DSH_BOOT__'))
     await context.storageState({ path: '/ci-state/browser.json' })
     await page.screenshot({ path: '/ci-ui/' + phase + '.png' })
     console.log('Gateway upgrade phase ' + phase + ': ' + await status.locator('[role=status]').innerText())
@@ -640,6 +712,12 @@ try {
     console.log('The backup page drops the obsolete restore status after offline recovery')
   }
 } catch (error) {
+  // Screenshot the failure, so the artifact shows the page the assertion was
+  // looking at instead of only naming a selector.
+  try {
+    await context.pages()[0]?.screenshot({ path: '/ci-ui/' + phase + '-failure.png', fullPage: true })
+    console.error(phase + ': URL at failure ' + (context.pages()[0]?.url() ?? 'none'))
+  } catch {}
   // Playwright's request call log can contain Cookie or Authorization headers.
   const message = String(error?.message).split('\n', 1)[0]
   console.error(phase + (sidebarStep ? ' (' + sidebarStep + ')' : '') + ': ' + message.replace(/([?#]token=)[^\s"']+/gi, '$1[redacted]'))

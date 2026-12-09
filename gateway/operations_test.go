@@ -202,6 +202,8 @@ func TestStartDSHUpgrade(t *testing.T) {
 			writeJSON(w, map[string]any{"ok": true, "managedUpgrade": true})
 		case "versions":
 			writeJSON(w, map[string]any{"ok": true, "stdout": `["0.2.2-rc.5"]`})
+		case "dist-tags":
+			writeJSON(w, map[string]any{"ok": true, "stdout": `{"latest":"0.2.2-rc.5"}`})
 		case "upgrade":
 			if body.Args["version"] != target {
 				t.Error("Runtime received the wrong candidate version")
@@ -263,5 +265,160 @@ func TestStartDSHUpgrade(t *testing.T) {
 	response(t, busy, http.StatusConflict)
 	if !strings.Contains(busy.Body.String(), "Runtime 正在维护") {
 		t.Fatal("missing maintenance conflict feedback")
+	}
+}
+
+// The first-run page installs and starts the version the operator chose. These
+// assertions pin the parts that would fail silently: a malformed value never
+// reaches the Runtime, the choice is gated by re-verification, and a refused
+// provision is reported instead of pretending the console succeeded.
+func TestFirstRunProvision(t *testing.T) {
+	g, _, seed := newTestGateway(t)
+	var asked atomic.Int32
+	var lastVersion atomic.Value
+	lastVersion.Store("")
+	var refuse atomic.Bool
+	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Action string
+			Args   map[string]string
+		}
+		if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer fixture" || json.NewDecoder(r.Body).Decode(&body) != nil {
+			t.Error("invalid request to Runtime")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch body.Action {
+		case "components":
+			writeJSON(w, map[string]any{"ok": true, "stdout": "node v24.23.0\n"})
+		case "versions":
+			writeJSON(w, map[string]any{"ok": true, "stdout": `["0.2.2-rc.1","0.2.2-rc.5","0.2.3-alpha.4"]`})
+		case "dist-tags":
+			writeJSON(w, map[string]any{"ok": true, "stdout": `{"latest":"0.2.2-rc.5","alpha":"0.2.3-alpha.4"}`})
+		case "provision":
+			asked.Add(1)
+			lastVersion.Store(body.Args["version"])
+			if refuse.Load() {
+				writeJSON(w, map[string]any{"ok": false, "stderr": "registry unreachable"})
+				return
+			}
+			writeJSON(w, map[string]any{"ok": true, "stdout": "Selected DSH\n"})
+		default:
+			t.Errorf("unexpected action: %s", body.Action)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(runtime.Close)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "maintenance"), []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WORKSTATION_MAINTENANCE_ADDR", strings.TrimPrefix(runtime.URL, "http://"))
+	t.Setenv("WORKSTATION_MAINTENANCE_SECRET", filepath.Join(dir, "maintenance"))
+	t.Setenv("WORKSTATION_DSH_HOME", filepath.Join(dir, "dsh-home"))
+
+	csrf := &http.Cookie{Name: csrfCookie, Value: randomText(random(32))}
+	sess := &http.Cookie{Name: sessionCookie, Value: randomText(random(32))}
+	ctx := context.Background()
+	if err := g.change(ctx, "test_session", func(tx *sql.Tx) error {
+		return g.newSession(ctx, tx, sess.Value, "", false)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	post := func(version string) *httptest.ResponseRecorder {
+		return request(g, req(g, "POST", "/mgmt/runtime", url.Values{
+			"csrf": {csrf.Value}, "action": {"provision"}, "version": {version},
+		}, csrf, sess))
+	}
+
+	// A range, a dist-tag and a smuggled argument all fail before the Runtime.
+	for _, bad := range []string{"", "^0.2.2-rc.1", "latest", "0.2.2-rc.5 --evil", "../0.2.2-rc.1"} {
+		response(t, post(bad), http.StatusBadRequest)
+	}
+	if asked.Load() != 0 {
+		t.Fatal("a malformed version reached the Runtime")
+	}
+
+	// A valid choice is refused before re-verification, and returns to the console.
+	stale := post("0.2.2-rc.5")
+	response(t, stale, http.StatusSeeOther)
+	if stale.Header().Get("Location") != "/_auth/stepup?next=%2Fmgmt" || asked.Load() != 0 {
+		t.Fatalf("provision ran before re-verification: %s", stale.Header().Get("Location"))
+	}
+
+	step := url.Values{"csrf": {csrf.Value}, "next": {"/mgmt"}, "code": {totp(seed, time.Now().Unix()/30)}}
+	response(t, request(g, req(g, "POST", "/_auth/stepup", step, csrf, sess)), http.StatusSeeOther)
+
+	refuse.Store(true)
+	failed := post("0.2.2-rc.5")
+	response(t, failed, http.StatusConflict)
+	for _, required := range []string{"无法安装并启用 DSH 0.2.2-rc.5。", "registry unreachable"} {
+		if !strings.Contains(failed.Body.String(), required) {
+			t.Fatalf("provision error lost %q", required)
+		}
+	}
+
+	refuse.Store(false)
+	ok := post("0.2.2-rc.5")
+	response(t, ok, http.StatusSeeOther)
+	if ok.Header().Get("Location") != "/mgmt" || lastVersion.Load() != "0.2.2-rc.5" {
+		t.Fatalf("the console did not provision the chosen version: %q %q", ok.Header().Get("Location"), lastVersion.Load())
+	}
+}
+
+// The first-run card must default to the published `latest` release, not to
+// whichever prerelease npm lists last.
+func TestFirstRunPageDefaultsToLatest(t *testing.T) {
+	g, _, _ := newTestGateway(t)
+	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Action string
+			Args   map[string]string
+		}
+		if json.NewDecoder(r.Body).Decode(&body) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch body.Action {
+		case "versions":
+			writeJSON(w, map[string]any{"ok": true, "stdout": `["0.2.1","0.2.2-rc.1","0.2.2-rc.5","0.2.3-alpha.4"]`})
+		case "dist-tags":
+			writeJSON(w, map[string]any{"ok": true, "stdout": `{"latest":"0.2.2-rc.5","alpha":"0.2.3-alpha.4"}`})
+		case "components":
+			writeJSON(w, map[string]any{"ok": true, "stdout": "node v24.23.0\n"})
+		default:
+			writeJSON(w, map[string]any{"ok": true})
+		}
+	}))
+	t.Cleanup(runtime.Close)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "maintenance"), []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WORKSTATION_DSH_HOME", filepath.Join(dir, "dsh-home"))
+	t.Setenv("WORKSTATION_MAINTENANCE_ADDR", strings.TrimPrefix(runtime.URL, "http://"))
+	t.Setenv("WORKSTATION_MAINTENANCE_SECRET", filepath.Join(dir, "maintenance"))
+
+	csrf := &http.Cookie{Name: csrfCookie, Value: randomText(random(32))}
+	sess := &http.Cookie{Name: sessionCookie, Value: randomText(random(32))}
+	ctx := context.Background()
+	if err := g.change(ctx, "test_session", func(tx *sql.Tx) error {
+		return g.newSession(ctx, tx, sess.Value, "", false)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := request(g, req(g, "GET", "/mgmt", nil, csrf, sess))
+	body := got.Body.String()
+	for _, required := range []string{
+		"首次运行：选择 DSH 版本",
+		`<option value="0.2.2-rc.5" selected>0.2.2-rc.5（最新发布）</option>`,
+		`name="action" value="provision"`,
+	} {
+		if !strings.Contains(body, required) {
+			t.Fatalf("first-run page lost %q", required)
+		}
+	}
+	if !strings.Contains(body, `<option value="0.2.3-alpha.4">0.2.3-alpha.4</option>`) {
+		t.Fatal("an alpha release should still be selectable")
 	}
 }

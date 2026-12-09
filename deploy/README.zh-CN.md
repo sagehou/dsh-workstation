@@ -13,7 +13,7 @@ docker load -i dsh-workstation-runtime.tar.gz
 docker compose -f compose.preview.yml up -d --no-build --wait --wait-timeout 360
 ```
 
-新建的 DSH_HOME 卷默认安装官方 DSH `0.2.2-rc.1`，镜像提供运行环境。`DSH_INITIAL_VERSION` 只影响新卷，现有卷沿用已选版本。
+新建的 DSH_HOME 卷不带任何 DSH 版本：镜像只提供运行环境。请打开 `/mgmt` 控制台，在首次运行页面选择发布版本；Runtime 会保持在线，选定后自动启动 DSH。只有在无人值守、不能交互部署时才设置 `DSH_INITIAL_VERSION`；它只影响新卷，现有卷沿用已选版本。
 
 ## 2. 通过 SSH 访问
 

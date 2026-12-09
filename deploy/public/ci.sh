@@ -17,8 +17,43 @@ state="$PWD/.workstation"
 traefik_version="${WORKSTATION_CI_TRAEFIK_VERSION:-$(bash deploy/public/traefik-image.sh --default)}"
 traefik_image="$(bash deploy/public/traefik-image.sh "$traefik_version")"
 echo "Traefik under test: $traefik_version ($traefik_image)"
+# `--first-run` runs the same bootstrap and edge, then stops after proving the
+# console's first-run path: a fresh DSH_HOME asks for a version and starts DSH
+# once one is chosen. An empty initial version is what makes the Runtime wait.
+first_run=false
+case ${1:-} in
+  --first-run) first_run=true ;;
+  '') ;;
+  *) echo "usage: bash deploy/public/ci.sh [--first-run]" >&2; exit 2 ;;
+esac
+if [[ $first_run == true ]]; then
+  export CI_DSH_INITIAL_VERSION=''
+else
+  unset CI_DSH_INITIAL_VERSION
+fi
 compose_files=(-f compose.yml -f deploy/public/compose.ci.yml)
 compose() { docker compose --env-file .env.public "${compose_files[@]}" "$@"; }
+check() {
+  # CI_UPGRADE_TARGET carries the version the upgrade phases must move to, so the
+  # expected result is the pair this run actually installed rather than a literal
+  # in the browser probe.
+  docker run --rm --ipc=host --network host --add-host workstation.test:127.0.0.1 \
+    -e CI_EDGE_SPKI -e NODE_EXTRA_CA_CERTS=/ci-edge.pem -e CI_UPGRADE_TARGET \
+    -v "$edge_dir/cert.pem:/ci-edge.pem:ro" \
+    -v "$PWD/deploy/public:/m0/public:ro" -v "$state/ci-state:/ci-state" \
+    -v "$PWD/evidence/ui:/ci-ui" \
+    workstation-ci-viewer node /m0/public/check.mjs "$1"
+}
+curlhere() { curl -sS --max-time 10 --resolve workstation.test:443:127.0.0.1 --cacert "$edge_dir/cert.pem" "$@"; }
+expect_status() {
+  local wanted="$1" observed
+  shift
+  observed="$(curlhere -o /dev/null -w '%{http_code}' "$@")"
+  if [[ $observed != "$wanted" ]]; then
+    printf 'Expected HTTPS %s, received %s for %s\n' "$wanted" "$observed" "${@: -1}" >&2
+    return 1
+  fi
+}
 cleanup() {
   if (( $? != 0 )); then
     docker logs --tail=30 "$edge" 2>&1 || true
@@ -140,6 +175,48 @@ docker network connect dsh-workstation_workstation "$edge"
 install -m 0600 "$state/edge/routes.yml" "$edge_dir/.routes.tmp"
 mv "$edge_dir/.routes.tmp" "$edge_dir/routes.yml"
 
+if [[ $first_run == true ]]; then
+  # Nothing has chosen a version, so the Runtime must be up and healthy but
+  # serving no DSH. Both halves matter: without the health state the stack would
+  # never finish starting, and without the missing launch URL the assertion
+  # would pass on a stack that silently installed something anyway.
+  compose exec -T runtime dsh-runtime health | grep -q 'setup pending' ||
+    { echo 'the Runtime did not report the first-run setup state' >&2; exit 1; }
+  if compose exec -T runtime sh -ec 'test -e /run/dsh-runtime/launch-url'; then
+    echo 'DSH started on a fresh volume before any version was chosen' >&2
+    exit 1
+  fi
+  if compose exec -T runtime sh -ec 'test -d /dsh-home/runtime/versions && test -n "$(ls -A /dsh-home/runtime/versions)"'; then
+    echo 'a version was installed before any version was chosen' >&2
+    exit 1
+  fi
+  echo 'First run: fresh volume waits, the Runtime stays healthy, and no DSH is serving'
+  # Report what the edge answers for an anonymous console request, so a browser
+  # that lands on an empty page names the cause instead of only timing out.
+  # curlhere resolves the name itself; without -H Host the request carries the
+  # right host already, so a 404 here means the console route is genuinely absent.
+  printf 'First run: anonymous /mgmt -> %s %s\n' \
+    "$(curlhere -o /dev/null -w '%{http_code}' -H 'Accept: text/html' https://workstation.test/mgmt)" \
+    "$(curlhere -o /dev/null -D - -H 'Accept: text/html' https://workstation.test/mgmt | sed -n 's/^[Ll]ocation: //p' | tr -d '\r')"
+  # Collect the Runtime evidence before the probe, because the probe's failure
+  # ends this script and the cleanup trap then removes the containers.
+  if ! check first-run; then
+    # Capture after the failure and before exiting: the cleanup trap runs on exit
+    # and removes the containers that hold this evidence. Each capture tolerates
+    # its own failure so set -e cannot skip the others.
+    printf '%s\n' '--- runtime log after the first-run attempt ---' >&2
+    compose logs --no-color --tail=200 runtime >&2 || true
+    printf '%s\n' '--- runtime files after the first-run attempt ---' >&2
+    compose exec -T runtime sh -c 'ls -la /dsh-home/runtime/versions 2>&1; echo "selection: $(cat /dsh-home/runtime/selection 2>/dev/null || echo none)"; test -e /run/dsh-runtime/launch-url && echo "launch: present" || echo "launch: absent"' >&2 || true
+    exit 1
+  fi
+  compose exec -T runtime sh -ec 'test -s /run/dsh-runtime/launch-url' ||
+    { echo 'no DSH launch URL after the first-run choice' >&2; exit 1; }
+  echo 'First run: the console offered a version, installing it started DSH'
+  exit 0
+fi
+
+
 running="$(compose ps --services --status running | sort | paste -sd ' ')"
 [[ $running == 'browser fixture gateway runtime' ]] || { echo "Unexpected running services: $running" >&2; exit 1; }
 echo "Full stack running: browser, gateway, runtime (+ CI fixture)"
@@ -258,16 +335,6 @@ for address in "$browser_ip" "$gateway_ip" "$WORKSTATION_PROVIDER_IP"; do
 done
 echo 'CDP socket shared only by Browser and Gateway. CDP and control listeners stay private.'
 
-curlhere() { curl -sS --max-time 10 --resolve workstation.test:443:127.0.0.1 --cacert "$edge_dir/cert.pem" "$@"; }
-expect_status() {
-  local wanted="$1" observed
-  shift
-  observed="$(curlhere -o /dev/null -w '%{http_code}' "$@")"
-  if [[ $observed != "$wanted" ]]; then
-    printf 'Expected HTTPS %s, received %s for %s\n' "$wanted" "$observed" "${@: -1}" >&2
-    return 1
-  fi
-}
 test "$(curl -sS --max-time 10 --resolve workstation.test:80:127.0.0.1 -o /dev/null -w '%{redirect_url}' http://workstation.test/)" = 'https://workstation.test/'
 expect_status 303 -H 'Accept: text/html' https://workstation.test/
 expect_status 401 -H 'Accept: application/json' https://workstation.test/api/remote.mux
@@ -307,13 +374,8 @@ compose exec -T runtime node --input-type=module -e '
   console.log(`DSH serves HTTPS with the pinned Runtime CA on ${bind}:${port} and does not answer plaintext`)
 '
 node deploy/public/edge-probe.mjs "$traefik_version" "$edge_dir/cert.pem" workstation.test:443
-check() {
-  docker run --rm --ipc=host --network host --add-host workstation.test:127.0.0.1 \
-    -e CI_EDGE_SPKI -e NODE_EXTRA_CA_CERTS=/ci-edge.pem -v "$edge_dir/cert.pem:/ci-edge.pem:ro" \
-    -v "$PWD/deploy/public:/m0/public:ro" -v "$state/ci-state:/ci-state" \
-    -v "$PWD/evidence/ui:/ci-ui" \
-    workstation-ci-viewer node /m0/public/check.mjs "$1"
-}
+
+
 check gateway
 console_drill=0
 if [[ $ci_image_mode == release || ( $traefik_version == "$(bash deploy/public/traefik-image.sh --default)" && ${WORKSTATION_CI_SUBNETS:-default} == default ) ]]; then
@@ -425,17 +487,50 @@ echo 'Input gate verified: authenticated handover, refusal of unauthenticated, s
 # Exercise the Browser Bundle after a Web upgrade on the default source leg
 # and on the published images using their matching deployment checkout.
 if [[ $console_drill == 1 ]]; then
-  # A disposable Profile pin exercises the error feedback on the upgrade page.
+  # The pair comes from the running Runtime, not from literals: the image's
+  # initial version is what decides which upgrade this run actually performs.
+  CI_DSH_FROM="$(compose exec -T runtime dsh-runtime status | sed -n 's/^Active: //p')"
+  test -n "$CI_DSH_FROM"
+  case "$CI_DSH_FROM" in
+    0.2.2-rc.1) CI_UPGRADE_TARGET=0.2.2-rc.5 ;;
+    *) CI_UPGRADE_TARGET=0.2.2-rc.1 ;;
+  esac
+  export CI_DSH_FROM CI_UPGRADE_TARGET
+  echo "Upgrade drill pair: $CI_DSH_FROM -> $CI_UPGRADE_TARGET"
+  # A disposable Profile pin states an engines range the candidate does not
+  # satisfy. Compatibility is advisory now, so this must NOT block the upgrade:
+  # the same probe that used to prove a refusal proves the switch still happens
+  # and that the mismatch is reported rather than silently ignored.
   compose exec -T runtime sh -ec '
     dir=/dsh-home/profiles/drill-gate
     mkdir -p "$dir/node_modules/dsh-drill-pin"
     printf "%s" "{\"name\":\"drill-gate\",\"dependencies\":{\"dsh-drill-pin\":\"1.0.0\"}}" > "$dir/package.json"
     printf "%s" "lockfileVersion: 9" > "$dir/pnpm-lock.yaml"
-    printf "%s" "{\"name\":\"dsh-drill-pin\",\"version\":\"1.0.0\",\"engines\":{\"dsh\":\"0.2.2-rc.1\"}}" \
+    printf "%s" "{\"name\":\"dsh-drill-pin\",\"version\":\"1.0.0\",\"engines\":{\"dsh\":\"'"$CI_DSH_FROM"'\"}}" \
       > "$dir/node_modules/dsh-drill-pin/package.json"
   '
-  check upgrade-failure
-  compose exec -T runtime dsh-runtime status | grep -Fx 'Active: 0.2.2-rc.1'
+  # Assert the advisory behaviour from inside the Runtime, where the module and
+  # the DSH_HOME both are. It reads the same state the serving process holds and
+  # needs no lock, so the stack keeps running for the console probe.
+  if ! compose exec -T runtime node -e '
+    const { execFileSync } = require("node:child_process")
+    const [candidate] = process.argv.slice(1)
+    let report
+    try {
+      report = JSON.parse(execFileSync("node", ["/usr/local/lib/dsh-runtime/compat.mjs", "check",
+        "--dsh-home", "/dsh-home", "--candidate", candidate], { encoding: "utf8" }))
+    } catch (error) {
+      // The check exits non-zero when it reports failures, which is the case
+      // under test; the report is still on stdout.
+      report = JSON.parse(String(error.stdout ?? "{}"))
+    }
+    const mismatch = (report.failures ?? []).find(failure => /requires DSH/.test(failure))
+    if (!mismatch) { console.error("no engines mismatch was reported: " + JSON.stringify(report.failures ?? [])); process.exit(1) }
+    console.log("Advisory mismatch reported: " + mismatch)
+  ' "$CI_UPGRADE_TARGET"; then
+    echo 'the pin mismatch was not reported' >&2
+    exit 1
+  fi
   compose exec -T runtime rm -rf /dsh-home/profiles/drill-gate
   compose exec -T runtime sh -ec '
     cd /dsh-home
@@ -451,10 +546,10 @@ if [[ $console_drill == 1 ]]; then
   runtime_id="$(compose ps -q runtime)"
   check upgrade
   test "$(compose ps -q runtime)" = "$runtime_id"
-  compose exec -T runtime dsh-runtime status | grep -Fx 'Active: 0.2.2-rc.5'
+  compose exec -T runtime dsh-runtime status | grep -Fx "Active: $CI_UPGRADE_TARGET"
   check browser
   check sidebar-upgraded
-  echo 'Gateway upgraded DSH from 0.2.2-rc.1 to 0.2.2-rc.5 and the installed Browser Bundle served real MCP tools'
+  echo "Gateway upgraded DSH from $CI_DSH_FROM to $CI_UPGRADE_TARGET and the installed Browser Bundle served real MCP tools"
   check browser-handover
   compose up -d --no-build --force-recreate --wait --wait-timeout 60 gateway
   check recording-persistence
@@ -465,7 +560,8 @@ if [[ $console_drill == 1 ]]; then
     rm .agents/skills/restore-proof/SKILL.md
   '
   check dsh-restore
-  compose exec -T runtime dsh-runtime status | grep -Fx 'Active: 0.2.2-rc.1'
+  # The restore returned the pre-upgrade selection, which is the pair's FROM.
+  compose exec -T runtime dsh-runtime status | grep -Fx "Active: $CI_DSH_FROM"
   compose exec -T -w /dsh-home runtime sha256sum -c < "$edge_dir/before.sha256"
   test "$(compose ps -q runtime)" = "$runtime_id"
   echo 'Runtime restored the recorded version, plugin manifest, lockfile, Cordis configuration and shared Skill in the same container'
