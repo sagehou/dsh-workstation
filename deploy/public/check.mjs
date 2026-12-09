@@ -275,11 +275,11 @@ try {
     assert.equal(provisioned.status(), 303,
       'the console refused to provision the chosen version (' + provisioned.status() + ' ' + detail + ')')
 
-    // Navigate rather than fetch: the launch handshake sets the DSH cookie and
-    // redirects, which a bare request does not follow the same way. This also
-    // proves what an operator sees, which is the point of the leg.
+    // Go through the same entry point every other phase uses. Plain `/` is the
+    // DSH app, not the Gateway's launch handshake, so it answers before the
+    // session cookie exists.
     await until('DSH to serve after the first-run choice', async () => {
-      await page.goto(root + '/', { waitUntil: 'domcontentloaded' }).catch(() => {})
+      await page.goto(root + '/_auth/dsh', { waitUntil: 'domcontentloaded' }).catch(() => {})
       const html = await page.content().catch(() => '')
       return html.includes('__DSH_BOOT__')
     }, 300_000)
