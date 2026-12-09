@@ -193,9 +193,11 @@ if [[ $first_run == true ]]; then
   echo 'First run: fresh volume waits, the Runtime stays healthy, and no DSH is serving'
   # Report what the edge answers for an anonymous console request, so a browser
   # that lands on an empty page names the cause instead of only timing out.
+  # curlhere resolves the name itself; without -H Host the request carries the
+  # right host already, so a 404 here means the console route is genuinely absent.
   printf 'First run: anonymous /mgmt -> %s %s\n' \
-    "$(curlhere -o /dev/null -w '%{http_code}' https://workstation.test/mgmt)" \
-    "$(curlhere -o /dev/null -D - https://workstation.test/mgmt | sed -n 's/^[Ll]ocation: //p' | tr -d '\r')"
+    "$(curlhere -o /dev/null -w '%{http_code}' -H 'Accept: text/html' https://workstation.test/mgmt)" \
+    "$(curlhere -o /dev/null -D - -H 'Accept: text/html' https://workstation.test/mgmt | sed -n 's/^[Ll]ocation: //p' | tr -d '\r')"
   if ! check first-run; then
     # The browser probe reports only its own last step. The Runtime is what
     # installed and started DSH, so its log is what explains a failure there.
