@@ -44,6 +44,16 @@ check() {
     -v "$PWD/evidence/ui:/ci-ui" \
     workstation-ci-viewer node /m0/public/check.mjs "$1"
 }
+curlhere() { curl -sS --max-time 10 --resolve workstation.test:443:127.0.0.1 --cacert "$edge_dir/cert.pem" "$@"; }
+expect_status() {
+  local wanted="$1" observed
+  shift
+  observed="$(curlhere -o /dev/null -w '%{http_code}' "$@")"
+  if [[ $observed != "$wanted" ]]; then
+    printf 'Expected HTTPS %s, received %s for %s\n' "$wanted" "$observed" "${@: -1}" >&2
+    return 1
+  fi
+}
 cleanup() {
   if (( $? != 0 )); then
     docker logs --tail=30 "$edge" 2>&1 || true
@@ -165,6 +175,34 @@ docker network connect dsh-workstation_workstation "$edge"
 install -m 0600 "$state/edge/routes.yml" "$edge_dir/.routes.tmp"
 mv "$edge_dir/.routes.tmp" "$edge_dir/routes.yml"
 
+if [[ $first_run == true ]]; then
+  # Nothing has chosen a version, so the Runtime must be up and healthy but
+  # serving no DSH. Both halves matter: without the health state the stack would
+  # never finish starting, and without the missing launch URL the assertion
+  # would pass on a stack that silently installed something anyway.
+  compose exec -T runtime dsh-runtime health | grep -q 'setup pending' ||
+    { echo 'the Runtime did not report the first-run setup state' >&2; exit 1; }
+  if compose exec -T runtime sh -ec 'test -e /run/dsh-runtime/launch-url'; then
+    echo 'DSH started on a fresh volume before any version was chosen' >&2
+    exit 1
+  fi
+  if compose exec -T runtime sh -ec 'test -d /dsh-home/runtime/versions && test -n "$(ls -A /dsh-home/runtime/versions)"'; then
+    echo 'a version was installed before any version was chosen' >&2
+    exit 1
+  fi
+  echo 'First run: fresh volume waits, the Runtime stays healthy, and no DSH is serving'
+  # Report what the edge answers for an anonymous console request, so a browser
+  # that lands on an empty page names the cause instead of only timing out.
+  printf 'First run: anonymous /mgmt -> %s %s\n' \
+    "$(curlhere -o /dev/null -w '%{http_code}' https://workstation.test/mgmt)" \
+    "$(curlhere -o /dev/null -D - https://workstation.test/mgmt | sed -n 's/^[Ll]ocation: //p' | tr -d '\r')"
+  check first-run
+  compose exec -T runtime sh -ec 'test -s /run/dsh-runtime/launch-url' ||
+    { echo 'no DSH launch URL after the first-run choice' >&2; exit 1; }
+  echo 'First run: the console offered a version, installing it started DSH'
+  exit 0
+fi
+
 
 running="$(compose ps --services --status running | sort | paste -sd ' ')"
 [[ $running == 'browser fixture gateway runtime' ]] || { echo "Unexpected running services: $running" >&2; exit 1; }
@@ -284,16 +322,6 @@ for address in "$browser_ip" "$gateway_ip" "$WORKSTATION_PROVIDER_IP"; do
 done
 echo 'CDP socket shared only by Browser and Gateway. CDP and control listeners stay private.'
 
-curlhere() { curl -sS --max-time 10 --resolve workstation.test:443:127.0.0.1 --cacert "$edge_dir/cert.pem" "$@"; }
-expect_status() {
-  local wanted="$1" observed
-  shift
-  observed="$(curlhere -o /dev/null -w '%{http_code}' "$@")"
-  if [[ $observed != "$wanted" ]]; then
-    printf 'Expected HTTPS %s, received %s for %s\n' "$wanted" "$observed" "${@: -1}" >&2
-    return 1
-  fi
-}
 test "$(curl -sS --max-time 10 --resolve workstation.test:80:127.0.0.1 -o /dev/null -w '%{redirect_url}' http://workstation.test/)" = 'https://workstation.test/'
 expect_status 303 -H 'Accept: text/html' https://workstation.test/
 expect_status 401 -H 'Accept: application/json' https://workstation.test/api/remote.mux
@@ -334,33 +362,6 @@ compose exec -T runtime node --input-type=module -e '
 '
 node deploy/public/edge-probe.mjs "$traefik_version" "$edge_dir/cert.pem" workstation.test:443
 
-if [[ $first_run == true ]]; then
-  # Nothing has chosen a version, so the Runtime must be up and healthy but
-  # serving no DSH. Both halves matter: without the health state the stack would
-  # never finish starting, and without the missing launch URL the assertion
-  # would pass on a stack that silently installed something anyway.
-  compose exec -T runtime dsh-runtime health | grep -q 'setup pending' ||
-    { echo 'the Runtime did not report the first-run setup state' >&2; exit 1; }
-  if compose exec -T runtime sh -ec 'test -e /run/dsh-runtime/launch-url'; then
-    echo 'DSH started on a fresh volume before any version was chosen' >&2
-    exit 1
-  fi
-  if compose exec -T runtime sh -ec 'test -d /dsh-home/runtime/versions && test -n "$(ls -A /dsh-home/runtime/versions)"'; then
-    echo 'a version was installed before any version was chosen' >&2
-    exit 1
-  fi
-  echo 'First run: fresh volume waits, the Runtime stays healthy, and no DSH is serving'
-  # Report what the edge answers for an anonymous console request, so a browser
-  # that lands on an empty page names the cause instead of only timing out.
-  printf 'First run: anonymous /mgmt -> %s %s\n' \
-    "$(curlhere -o /dev/null -w '%{http_code}' https://workstation.test/mgmt)" \
-    "$(curlhere -o /dev/null -D - https://workstation.test/mgmt | sed -n 's/^[Ll]ocation: //p' | tr -d '\r')"
-  check first-run
-  compose exec -T runtime sh -ec 'test -s /run/dsh-runtime/launch-url' ||
-    { echo 'no DSH launch URL after the first-run choice' >&2; exit 1; }
-  echo 'First run: the console offered a version, installing it started DSH'
-  exit 0
-fi
 
 check gateway
 console_drill=0
