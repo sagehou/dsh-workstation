@@ -275,11 +275,13 @@ try {
     assert.equal(provisioned.status(), 303,
       'the console refused to provision the chosen version (' + provisioned.status() + ' ' + detail + ')')
 
+    // Navigate rather than fetch: the launch handshake sets the DSH cookie and
+    // redirects, which a bare request does not follow the same way. This also
+    // proves what an operator sees, which is the point of the leg.
     await until('DSH to serve after the first-run choice', async () => {
-      const document = await context.request.get(root + '/')
-      return (await document.text()).includes('__DSH_BOOT__')
+      await page.goto(root + '/', { waitUntil: 'domcontentloaded' }).catch(() => {})
+      return (await page.content()).catch(() => '').includes('__DSH_BOOT__')
     }, 300_000)
-    await page.goto(root + '/')
     assert.ok((await page.content()).includes('__DSH_BOOT__'), 'DSH did not serve after the version was chosen')
     console.log('First run: choosing a version started official DSH with no image-level default')
   }
