@@ -333,6 +333,7 @@ compose exec -T runtime node --input-type=module -e '
   console.log(`DSH serves HTTPS with the pinned Runtime CA on ${bind}:${port} and does not answer plaintext`)
 '
 node deploy/public/edge-probe.mjs "$traefik_version" "$edge_dir/cert.pem" workstation.test:443
+
 if [[ $first_run == true ]]; then
   # Nothing has chosen a version, so the Runtime must be up and healthy but
   # serving no DSH. Both halves matter: without the health state the stack would
