@@ -280,7 +280,8 @@ try {
     // proves what an operator sees, which is the point of the leg.
     await until('DSH to serve after the first-run choice', async () => {
       await page.goto(root + '/', { waitUntil: 'domcontentloaded' }).catch(() => {})
-      return (await page.content()).catch(() => '').includes('__DSH_BOOT__')
+      const html = await page.content().catch(() => '')
+      return html.includes('__DSH_BOOT__')
     }, 300_000)
     assert.ok((await page.content()).includes('__DSH_BOOT__'), 'DSH did not serve after the version was chosen')
     console.log('First run: choosing a version started official DSH with no image-level default')
