@@ -2,7 +2,7 @@ x-node: &node node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0
 
 services:
   chromium:
-    image: lscr.io/linuxserver/chromium:latest
+    image: lscr.io/linuxserver/chromium:075b0b99-ls64@sha256:6d2a8da6a45d4083a7287211a619ca29fdb518ebea0ef562c27392ba2f6698d2
     shm_size: 1gb
     environment:
       PUID: "1000"
