@@ -200,13 +200,14 @@ if [[ $first_run == true ]]; then
     "$(curlhere -o /dev/null -D - -H 'Accept: text/html' https://workstation.test/mgmt | sed -n 's/^[Ll]ocation: //p' | tr -d '\r')"
   # Collect the Runtime evidence before the probe, because the probe's failure
   # ends this script and the cleanup trap then removes the containers.
-  # Capture before the probe: its failure ends the script, and the cleanup trap
-  # then removes the containers that hold this evidence.
-  first_run_log="$(compose logs --no-color --tail=200 runtime 2>&1 || true)"
-  first_run_files="$(compose exec -T runtime sh -c 'ls -la /dsh-home/runtime/versions; echo "selection: $(cat /dsh-home/runtime/selection 2>/dev/null || echo none)"; test -e /run/dsh-runtime/launch-url && echo "launch: present" || echo "launch: absent"' 2>&1 || true)"
   if ! check first-run; then
-    printf '%s\n%s\n' "--- runtime log ---" "$first_run_log" >&2
-    printf '%s\n%s\n' "--- runtime files ---" "$first_run_files" >&2
+    # Capture after the failure and before exiting: the cleanup trap runs on exit
+    # and removes the containers that hold this evidence. Each capture tolerates
+    # its own failure so set -e cannot skip the others.
+    printf '%s\n' '--- runtime log after the first-run attempt ---' >&2
+    compose logs --no-color --tail=200 runtime >&2 || true
+    printf '%s\n' '--- runtime files after the first-run attempt ---' >&2
+    compose exec -T runtime sh -c 'ls -la /dsh-home/runtime/versions 2>&1; echo "selection: $(cat /dsh-home/runtime/selection 2>/dev/null || echo none)"; test -e /run/dsh-runtime/launch-url && echo "launch: present" || echo "launch: absent"' >&2 || true
     exit 1
   fi
   compose exec -T runtime sh -ec 'test -s /run/dsh-runtime/launch-url' ||

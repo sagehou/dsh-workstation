@@ -256,6 +256,13 @@ try {
 
     // A cold install downloads DSH from npm, so allow minutes rather than the
     // default thirty seconds.
+    // Record the request itself as well as the response: a button that never
+    // submits and a request that never answers look identical otherwise.
+    page.on('request', request => {
+      if (new URL(request.url()).pathname === '/mgmt/runtime' && request.method() === 'POST') {
+        console.log('First run: submitted the setup form')
+      }
+    })
     const submitted = page.waitForResponse(
       response => new URL(response.url()).pathname === '/mgmt/runtime' && response.request().method() === 'POST',
       { timeout: 600_000 })
