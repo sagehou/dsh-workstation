@@ -515,9 +515,12 @@ if [[ $console_drill == 1 ]]; then
   # The compatibility report names the mismatch. `dsh-runtime compat` would take
   # the state lock the serving process holds, so call the module it wraps: same
   # check, no lock, and the stack keeps running for the console probe below.
-  compose exec -T runtime node /usr/local/lib/dsh-runtime/compat.mjs check \
-    --dsh-home /dsh-home --candidate "$CI_UPGRADE_TARGET" 2>&1 | grep -q 'requires DSH' ||
-    { echo 'the pinned engines range was not reported as a mismatch' >&2; exit 1; }
+  # A mismatch makes the check exit non-zero, which under pipefail would fail the
+  # pipeline even when grep matched. Capture first, then assert on the text.
+  compat_report="$(compose exec -T runtime node /usr/local/lib/dsh-runtime/compat.mjs check \
+    --dsh-home /dsh-home --candidate "$CI_UPGRADE_TARGET" 2>&1 || true)"
+  grep -q 'requires DSH' <<<"$compat_report" ||
+    { printf 'the pinned engines range was not reported as a mismatch:\n%s\n' "$compat_report" >&2; exit 1; }
   compose exec -T runtime rm -rf /dsh-home/profiles/drill-gate
   compose exec -T runtime sh -ec '
     cd /dsh-home
