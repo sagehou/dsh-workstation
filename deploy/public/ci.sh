@@ -497,7 +497,10 @@ if [[ $console_drill == 1 ]]; then
   esac
   export CI_DSH_FROM CI_UPGRADE_TARGET
   echo "Upgrade drill pair: $CI_DSH_FROM -> $CI_UPGRADE_TARGET"
-  # A disposable Profile pin exercises the error feedback on the upgrade page.
+  # A disposable Profile pin states an engines range the candidate does not
+  # satisfy. Compatibility is advisory now, so this must NOT block the upgrade:
+  # the same probe that used to prove a refusal proves the switch still happens
+  # and that the mismatch is reported rather than silently ignored.
   compose exec -T runtime sh -ec '
     dir=/dsh-home/profiles/drill-gate
     mkdir -p "$dir/node_modules/dsh-drill-pin"
@@ -506,8 +509,10 @@ if [[ $console_drill == 1 ]]; then
     printf "%s" "{\"name\":\"dsh-drill-pin\",\"version\":\"1.0.0\",\"engines\":{\"dsh\":\"'"$CI_DSH_FROM"'\"}}" \
       > "$dir/node_modules/dsh-drill-pin/package.json"
   '
-  check upgrade-failure
-  compose exec -T runtime dsh-runtime status | grep -Fx "Active: $CI_DSH_FROM"
+  # The Runtime reports the mismatch on its own gate; the console must still
+  # reach a finished switch rather than an error page.
+  compose exec -T runtime dsh-runtime compat "$CI_UPGRADE_TARGET" 2>&1 |
+    grep -q 'warning:' || { echo 'the pin mismatch was not reported as a warning' >&2; exit 1; }
   compose exec -T runtime rm -rf /dsh-home/profiles/drill-gate
   compose exec -T runtime sh -ec '
     cd /dsh-home

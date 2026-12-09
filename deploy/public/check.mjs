@@ -7,8 +7,8 @@ import { code, password } from './otp.mjs'
 const root = 'https://workstation.test'
 const browser = await chromium.launch({ args: ['--ignore-certificate-errors-spki-list=' + process.env.CI_EDGE_SPKI] })
 const phase = process.argv[2]
-if (phase === 'upgrade' || phase === 'upgrade-failure') {
-  if (!process.env.CI_UPGRADE_TARGET) throw Error('set CI_UPGRADE_TARGET for the ' + phase + ' phase')
+if (phase === 'upgrade' && !process.env.CI_UPGRADE_TARGET) {
+  throw Error('set CI_UPGRADE_TARGET for the upgrade phase')
 }
 const restore = phase === 'restore'
 let sidebarStep = ''
@@ -287,7 +287,7 @@ try {
     console.log('First run: choosing a version started official DSH with no image-level default')
   }
 
-  if (phase === 'upgrade' || phase === 'upgrade-failure') {
+  if (phase === 'upgrade') {
     const path = '/mgmt/upgrade'
     await page.goto(root + '/mgmt')
     await page.getByRole('link', { name: '升级 DSH', exact: true }).click()
@@ -304,19 +304,12 @@ try {
     const status = page.locator('[data-upgrade]')
     await status.locator('[data-upgrade-progress]').waitFor()
     assert.match(await status.locator('[role=status]').innerText(), /进行中/)
-    const rejected = phase === 'upgrade-failure'
-    await status.and(page.locator(rejected ? '[data-result="failed"]' : '[data-result="verified"],[data-result="migrated"]'))
+    await status.and(page.locator('[data-result="verified"],[data-result="migrated"]'))
       .waitFor({ timeout: 180_000 })
-    if (rejected) {
-      await page.getByText('失败 · 检查插件与依赖兼容性', { exact: true }).waitFor()
-      await page.locator('[data-upgrade-details] summary').click()
-      assert.match(await page.locator('[data-upgrade-blockers]').innerText(), /dsh-drill-pin requires DSH/)
-    } else {
-      assert.equal(await page.locator('[data-active-version]').innerText(), process.env.CI_UPGRADE_TARGET)
-      assert.match(await page.locator('[data-upgrade-backup]').innerText(), /\d{8}T\d{6}Z\.[0-9a-f]{12}/)
-      const open = await context.request.get(root + '/_auth/dsh')
-      assert.ok(open.ok() && (await open.text()).includes('__DSH_BOOT__'))
-    }
+    assert.equal(await page.locator('[data-active-version]').innerText(), process.env.CI_UPGRADE_TARGET)
+    assert.match(await page.locator('[data-upgrade-backup]').innerText(), /\d{8}T\d{6}Z\.[0-9a-f]{12}/)
+    const open = await context.request.get(root + '/_auth/dsh')
+    assert.ok(open.ok() && (await open.text()).includes('__DSH_BOOT__'))
     await context.storageState({ path: '/ci-state/browser.json' })
     await page.screenshot({ path: '/ci-ui/' + phase + '.png' })
     console.log('Gateway upgrade phase ' + phase + ': ' + await status.locator('[role=status]').innerText())
