@@ -34,8 +34,12 @@ fi
 compose_files=(-f compose.yml -f deploy/public/compose.ci.yml)
 compose() { docker compose --env-file .env.public "${compose_files[@]}" "$@"; }
 check() {
+  # CI_UPGRADE_TARGET carries the version the upgrade phases must move to, so the
+  # expected result is the pair this run actually installed rather than a literal
+  # in the browser probe.
   docker run --rm --ipc=host --network host --add-host workstation.test:127.0.0.1 \
-    -e CI_EDGE_SPKI -e NODE_EXTRA_CA_CERTS=/ci-edge.pem -v "$edge_dir/cert.pem:/ci-edge.pem:ro" \
+    -e CI_EDGE_SPKI -e NODE_EXTRA_CA_CERTS=/ci-edge.pem -e CI_UPGRADE_TARGET \
+    -v "$edge_dir/cert.pem:/ci-edge.pem:ro" \
     -v "$PWD/deploy/public:/m0/public:ro" -v "$state/ci-state:/ci-state" \
     -v "$PWD/evidence/ui:/ci-ui" \
     workstation-ci-viewer node /m0/public/check.mjs "$1"
@@ -462,17 +466,27 @@ echo 'Input gate verified: authenticated handover, refusal of unauthenticated, s
 # Exercise the Browser Bundle after a Web upgrade on the default source leg
 # and on the published images using their matching deployment checkout.
 if [[ $console_drill == 1 ]]; then
+  # The pair comes from the running Runtime, not from literals: the image's
+  # initial version is what decides which upgrade this run actually performs.
+  CI_DSH_FROM="$(compose exec -T runtime dsh-runtime status | sed -n 's/^Active: //p')"
+  test -n "$CI_DSH_FROM"
+  case "$CI_DSH_FROM" in
+    0.2.2-rc.1) CI_UPGRADE_TARGET=0.2.2-rc.5 ;;
+    *) CI_UPGRADE_TARGET=0.2.2-rc.1 ;;
+  esac
+  export CI_DSH_FROM CI_UPGRADE_TARGET
+  echo "Upgrade drill pair: $CI_DSH_FROM -> $CI_UPGRADE_TARGET"
   # A disposable Profile pin exercises the error feedback on the upgrade page.
   compose exec -T runtime sh -ec '
     dir=/dsh-home/profiles/drill-gate
     mkdir -p "$dir/node_modules/dsh-drill-pin"
     printf "%s" "{\"name\":\"drill-gate\",\"dependencies\":{\"dsh-drill-pin\":\"1.0.0\"}}" > "$dir/package.json"
     printf "%s" "lockfileVersion: 9" > "$dir/pnpm-lock.yaml"
-    printf "%s" "{\"name\":\"dsh-drill-pin\",\"version\":\"1.0.0\",\"engines\":{\"dsh\":\"0.2.2-rc.1\"}}" \
+    printf "%s" "{\"name\":\"dsh-drill-pin\",\"version\":\"1.0.0\",\"engines\":{\"dsh\":\"'"$CI_DSH_FROM"'\"}}" \
       > "$dir/node_modules/dsh-drill-pin/package.json"
   '
   check upgrade-failure
-  compose exec -T runtime dsh-runtime status | grep -Fx 'Active: 0.2.2-rc.1'
+  compose exec -T runtime dsh-runtime status | grep -Fx "Active: $CI_DSH_FROM"
   compose exec -T runtime rm -rf /dsh-home/profiles/drill-gate
   compose exec -T runtime sh -ec '
     cd /dsh-home
@@ -488,10 +502,10 @@ if [[ $console_drill == 1 ]]; then
   runtime_id="$(compose ps -q runtime)"
   check upgrade
   test "$(compose ps -q runtime)" = "$runtime_id"
-  compose exec -T runtime dsh-runtime status | grep -Fx 'Active: 0.2.2-rc.5'
+  compose exec -T runtime dsh-runtime status | grep -Fx "Active: $CI_UPGRADE_TARGET"
   check browser
   check sidebar-upgraded
-  echo 'Gateway upgraded DSH from 0.2.2-rc.1 to 0.2.2-rc.5 and the installed Browser Bundle served real MCP tools'
+  echo "Gateway upgraded DSH from $CI_DSH_FROM to $CI_UPGRADE_TARGET and the installed Browser Bundle served real MCP tools"
   check browser-handover
   compose up -d --no-build --force-recreate --wait --wait-timeout 60 gateway
   check recording-persistence
@@ -502,7 +516,8 @@ if [[ $console_drill == 1 ]]; then
     rm .agents/skills/restore-proof/SKILL.md
   '
   check dsh-restore
-  compose exec -T runtime dsh-runtime status | grep -Fx 'Active: 0.2.2-rc.1'
+  # The restore returned the pre-upgrade selection, which is the pair's FROM.
+  compose exec -T runtime dsh-runtime status | grep -Fx "Active: $CI_DSH_FROM"
   compose exec -T -w /dsh-home runtime sha256sum -c < "$edge_dir/before.sha256"
   test "$(compose ps -q runtime)" = "$runtime_id"
   echo 'Runtime restored the recorded version, plugin manifest, lockfile, Cordis configuration and shared Skill in the same container'

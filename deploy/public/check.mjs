@@ -7,6 +7,9 @@ import { code, password } from './otp.mjs'
 const root = 'https://workstation.test'
 const browser = await chromium.launch({ args: ['--ignore-certificate-errors-spki-list=' + process.env.CI_EDGE_SPKI] })
 const phase = process.argv[2]
+if (phase === 'upgrade' || phase === 'upgrade-failure') {
+  if (!process.env.CI_UPGRADE_TARGET) throw Error('set CI_UPGRADE_TARGET for the ' + phase + ' phase')
+}
 const restore = phase === 'restore'
 let sidebarStep = ''
 // A first run has no saved session yet: it must log in like a new operator.
@@ -169,6 +172,8 @@ try {
     console.log('WebAuthn: native browser registration with a resident, user-verified credential')
 
     await page.goto(root + '/mgmt')
+    // The console keeps the URL it was opened at and renders the overview there,
+    // so the assertion must not depend on a redirect back to /mgmt.
     await page.getByRole('heading', { name: '概览', exact: true }).waitFor()
     await page.getByRole('rowheader', { name: 'Gateway', exact: true }).waitFor()
     await page.getByRole('heading', { name: '已安装的版本', exact: true }).waitFor()
@@ -194,7 +199,12 @@ try {
     const archive = page.getByRole('row').nth(1)
     const id = await archive.getByRole('cell').first().innerText()
     assert.match(id, /^[0-9]{8}T[0-9]{6}Z\.[0-9a-f]{12}$/)
-    await archive.getByRole('cell', { name: '0.2.2-rc.1', exact: true }).waitFor()
+    // The backup records whatever version the Runtime had selected. Read it from
+    // the console instead of naming one: a literal here breaks as soon as the
+    // deployment's version changes, which is exactly what it just did.
+    const activeVersion = (await page.locator('[data-active-version]').innerText()).trim()
+    assert.match(activeVersion, /^\d+\.\d+\.\d+/, 'the console showed no active DSH version')
+    await archive.getByRole('cell', { name: activeVersion, exact: true }).waitFor()
     await page.getByLabel('备份 ID').selectOption(id)
     await submit(page, '校验备份', '/mgmt/runtime', 200)
     assert.equal(await page.getByRole('status').innerText(), '备份校验通过。')
@@ -262,7 +272,7 @@ try {
       await factor.fill(code())
       await submit(page, '验证动态验证码', '/_auth/stepup')
     }
-    await version.fill('0.2.2-rc.5')
+    await version.fill(process.env.CI_UPGRADE_TARGET)
     await submit(page, '开始升级', path)
     await page.waitForURL(root + '/mgmt')
     const status = page.locator('[data-upgrade]')
@@ -276,7 +286,7 @@ try {
       await page.locator('[data-upgrade-details] summary').click()
       assert.match(await page.locator('[data-upgrade-blockers]').innerText(), /dsh-drill-pin requires DSH/)
     } else {
-      assert.equal(await page.locator('[data-active-version]').innerText(), '0.2.2-rc.5')
+      assert.equal(await page.locator('[data-active-version]').innerText(), process.env.CI_UPGRADE_TARGET)
       assert.match(await page.locator('[data-upgrade-backup]').innerText(), /\d{8}T\d{6}Z\.[0-9a-f]{12}/)
       const open = await context.request.get(root + '/_auth/dsh')
       assert.ok(open.ok() && (await open.text()).includes('__DSH_BOOT__'))
