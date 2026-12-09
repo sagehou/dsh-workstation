@@ -165,28 +165,6 @@ docker network connect dsh-workstation_workstation "$edge"
 install -m 0600 "$state/edge/routes.yml" "$edge_dir/.routes.tmp"
 mv "$edge_dir/.routes.tmp" "$edge_dir/routes.yml"
 
-if [[ $first_run == true ]]; then
-  # Nothing has chosen a version, so the Runtime must be up and healthy but
-  # serving no DSH. Both halves matter: without the health state the stack would
-  # never finish starting, and without the missing launch URL the assertion
-  # would pass on a stack that silently installed something anyway.
-  compose exec -T runtime dsh-runtime health | grep -q 'setup pending' ||
-    { echo 'the Runtime did not report the first-run setup state' >&2; exit 1; }
-  if compose exec -T runtime sh -ec 'test -e /run/dsh-runtime/launch-url'; then
-    echo 'DSH started on a fresh volume before any version was chosen' >&2
-    exit 1
-  fi
-  if compose exec -T runtime sh -ec 'test -d /dsh-home/runtime/versions && test -n "$(ls -A /dsh-home/runtime/versions)"'; then
-    echo 'a version was installed before any version was chosen' >&2
-    exit 1
-  fi
-  echo 'First run: fresh volume waits, the Runtime stays healthy, and no DSH is serving'
-  check first-run
-  compose exec -T runtime sh -ec 'test -s /run/dsh-runtime/launch-url' ||
-    { echo 'no DSH launch URL after the first-run choice' >&2; exit 1; }
-  echo 'First run: the console offered a version, installing it started DSH'
-  exit 0
-fi
 
 running="$(compose ps --services --status running | sort | paste -sd ' ')"
 [[ $running == 'browser fixture gateway runtime' ]] || { echo "Unexpected running services: $running" >&2; exit 1; }
@@ -355,6 +333,34 @@ compose exec -T runtime node --input-type=module -e '
   console.log(`DSH serves HTTPS with the pinned Runtime CA on ${bind}:${port} and does not answer plaintext`)
 '
 node deploy/public/edge-probe.mjs "$traefik_version" "$edge_dir/cert.pem" workstation.test:443
+if [[ $first_run == true ]]; then
+  # Nothing has chosen a version, so the Runtime must be up and healthy but
+  # serving no DSH. Both halves matter: without the health state the stack would
+  # never finish starting, and without the missing launch URL the assertion
+  # would pass on a stack that silently installed something anyway.
+  compose exec -T runtime dsh-runtime health | grep -q 'setup pending' ||
+    { echo 'the Runtime did not report the first-run setup state' >&2; exit 1; }
+  if compose exec -T runtime sh -ec 'test -e /run/dsh-runtime/launch-url'; then
+    echo 'DSH started on a fresh volume before any version was chosen' >&2
+    exit 1
+  fi
+  if compose exec -T runtime sh -ec 'test -d /dsh-home/runtime/versions && test -n "$(ls -A /dsh-home/runtime/versions)"'; then
+    echo 'a version was installed before any version was chosen' >&2
+    exit 1
+  fi
+  echo 'First run: fresh volume waits, the Runtime stays healthy, and no DSH is serving'
+  # Report what the edge answers for an anonymous console request, so a browser
+  # that lands on an empty page names the cause instead of only timing out.
+  printf 'First run: anonymous /mgmt -> %s %s\n' \
+    "$(curlhere -o /dev/null -w '%{http_code}' https://workstation.test/mgmt)" \
+    "$(curlhere -o /dev/null -D - https://workstation.test/mgmt | sed -n 's/^[Ll]ocation: //p' | tr -d '\r')"
+  check first-run
+  compose exec -T runtime sh -ec 'test -s /run/dsh-runtime/launch-url' ||
+    { echo 'no DSH launch URL after the first-run choice' >&2; exit 1; }
+  echo 'First run: the console offered a version, installing it started DSH'
+  exit 0
+fi
+
 check gateway
 console_drill=0
 if [[ $ci_image_mode == release || ( $traefik_version == "$(bash deploy/public/traefik-image.sh --default)" && ${WORKSTATION_CI_SUBNETS:-default} == default ) ]]; then
