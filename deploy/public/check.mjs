@@ -229,7 +229,8 @@ try {
     // instead of only timing out.
     await page.waitForURL('**/_auth/login?*', { timeout: 30_000 }).catch(async error => {
       const heading = await page.locator('h1, h2').first().innerText().catch(() => 'no heading')
-      throw Error(error.message + ' | settled at ' + page.url() + ' showing ' + heading)
+      // One line, because the outer handler prints only the first line.
+      throw Error('not at the login screen: settled at ' + page.url() + ' showing ' + heading)
     })
     await page.getByLabel('密码', { exact: true }).fill(password())
     await submit(page, '验证密码', '/_auth/password')
