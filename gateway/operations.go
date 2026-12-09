@@ -408,8 +408,8 @@ func mustString(value any) string {
 }
 
 // provision installs the version the first-run page chose and starts DSH. The
-// Runtime performs install, select and start as supervised steps, so a failure
-// leaves no half-active version behind.
+// Runtime performs install, select and start itself, and only reports success
+// once DSH answers, so a refused request never looks like an active version.
 func (g *gateway) provision(w http.ResponseWriter, r *http.Request, s session, version string) {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(15 * time.Minute))
 	result, err := g.runtimeAction(r, "provision", map[string]any{"version": version})

@@ -127,8 +127,7 @@ const server = createServer(async (req, res) => {
   let parsed = {}
   try { parsed = body === '' ? {} : JSON.parse(body) } catch { return respond(res, 400, { error: 'BAD_JSON' }) }
   const action = String(parsed?.action ?? '')
-  // First run: install the chosen version, make it active, start DSH. Both
-  // commands are supervised so they inherit the serving lock this process holds.
+  // First run: install the chosen version, make it active, start DSH.
   if (action === 'provision') {
     const version = parsed.args?.version
     if (typeof version !== 'string' || version.length > 96 || !VERSION.test(version)) {
@@ -137,20 +136,23 @@ const server = createServer(async (req, res) => {
     if (!setup) return respond(res, 409, { error: 'VERSION_ACTIVE' })
     if (!managed || stopping) return respond(res, 503, { error: 'PROVISION_UNAVAILABLE' })
     if (backups) return respond(res, 409, { error: 'UPGRADE_BUSY' })
-    // Not supervised: there is no serving lock to pass on yet, because a fresh
-    // volume never took one. The supervised form hands descriptor 8 to the child
-    // and spawning fails when the parent does not hold it.
+    // Unsupervised on purpose: supervised runs exist to hand the serving lock to
+    // a child, and a volume that has never served holds none. Upgrade keeps that
+    // form because it runs while Web is up.
     const installed = await run(['install', version], false)
     if (installed.code !== 0) return respond(res, 200, { action, argv: ['install', version], ok: false, ...installed })
     const selected = await run(['select', version], false)
     if (selected.code !== 0) return respond(res, 200, { action, argv: ['select', version], ok: false, ...selected })
+    // The marker means "no version chosen yet". It goes as soon as one is, before
+    // DSH starts, so a health check during the startup window reports not-ready
+    // rather than calling a still-booting Runtime healthy.
+    setup = false
+    rmSync(SETUP_MARKER, { force: true })
     try {
       await managed.start()
     } catch {
       return respond(res, 200, { action, ok: false, stderr: 'DSH did not start after the version was chosen' })
     }
-    setup = false
-    rmSync(SETUP_MARKER, { force: true })
     return respond(res, 200, { action, argv: ['install', version], ok: true, stdout: selected.stdout })
   }
   if (action === 'upgrade' || action === 'restore') {

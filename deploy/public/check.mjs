@@ -224,19 +224,13 @@ try {
   // a fresh DSH_HOME has no version, the console offers one, and choosing it
   // installs and starts DSH without the image naming a release.
   if (phase === 'first-run') {
-    // The edge reloads its routes as the stack settles, so an early request can
-    // arrive before the console route exists. Retry until the visitor is on the
-    // login screen; a persistent failure still names the page it settled on.
-    let settled = false
-    for (let attempt = 0; attempt < 20 && !settled; attempt++) {
-      if (attempt) await wait(3000)
-      await page.goto(root + '/mgmt').catch(() => {})
-      settled = page.url().includes('/_auth/login') || (await page.getByLabel('密码', { exact: true }).count()) > 0
-    }
-    if (!settled) {
+    // The caller waits for the console route before starting this phase, so a
+    // single navigation is enough. A failure still names the page it landed on.
+    await page.goto(root + '/mgmt')
+    await page.waitForURL('**/_auth/login?*', { timeout: 30_000 }).catch(async error => {
       const heading = await page.locator('h1, h2').first().innerText().catch(() => 'no heading')
-      throw Error('not at the login screen: settled at ' + page.url() + ' showing ' + heading)
-    }
+      throw Error('not at the login screen: settled at ' + page.url() + ' showing ' + heading + ' (' + error.message.split('\n')[0] + ')')
+    })
     await page.getByLabel('密码', { exact: true }).fill(password())
     await submit(page, '验证密码', '/_auth/password')
     await page.waitForURL('**/_auth/totp?*')
