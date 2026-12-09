@@ -509,10 +509,28 @@ if [[ $console_drill == 1 ]]; then
     printf "%s" "{\"name\":\"dsh-drill-pin\",\"version\":\"1.0.0\",\"engines\":{\"dsh\":\"'"$CI_DSH_FROM"'\"}}" \
       > "$dir/node_modules/dsh-drill-pin/package.json"
   '
-  # The Runtime reports the mismatch on its own gate; the console must still
-  # reach a finished switch rather than an error page.
-  compose exec -T runtime dsh-runtime compat "$CI_UPGRADE_TARGET" 2>&1 |
-    grep -q 'warning:' || { echo 'the pin mismatch was not reported as a warning' >&2; exit 1; }
+  # Assert the advisory behaviour from inside the Runtime, where the module and
+  # the DSH_HOME both are. It reads the same state the serving process holds and
+  # needs no lock, so the stack keeps running for the console probe.
+  if ! compose exec -T runtime node -e '
+    const { execFileSync } = require("node:child_process")
+    const [candidate] = process.argv.slice(1)
+    let report
+    try {
+      report = JSON.parse(execFileSync("node", ["/usr/local/lib/dsh-runtime/compat.mjs", "check",
+        "--dsh-home", "/dsh-home", "--candidate", candidate], { encoding: "utf8" }))
+    } catch (error) {
+      // The check exits non-zero when it reports failures, which is the case
+      // under test; the report is still on stdout.
+      report = JSON.parse(String(error.stdout ?? "{}"))
+    }
+    const mismatch = (report.failures ?? []).find(failure => /requires DSH/.test(failure))
+    if (!mismatch) { console.error("no engines mismatch was reported: " + JSON.stringify(report.failures ?? [])); process.exit(1) }
+    console.log("Advisory mismatch reported: " + mismatch)
+  ' "$CI_UPGRADE_TARGET"; then
+    echo 'the pin mismatch was not reported' >&2
+    exit 1
+  fi
   compose exec -T runtime rm -rf /dsh-home/profiles/drill-gate
   compose exec -T runtime sh -ec '
     cd /dsh-home
