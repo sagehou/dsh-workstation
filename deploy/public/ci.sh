@@ -455,15 +455,22 @@ compose exec -T -u 1000:1000 browser touch /config/.ci-profile-witness
 compose kill -s SIGKILL browser
 compose up -d --no-build --force-recreate browser
 current=''
-for attempt in {1..60}; do
+started=$(date +%s)
+for attempt in {1..90}; do
   current="$(browser_id 2>/dev/null || true)"
   if [[ -n $current && $current != "$previous" ]]; then break; fi
   sleep 2
 done
+printf 'New CDP instance after %ss (previous %s, current %s)\n' \
+  "$(( $(date +%s) - started ))" "${previous:-none}" "${current:-none}"
 if [[ -z $current || $current == "$previous" ]]; then
   echo 'No new CDP instance after recreation. Chromium host and profile lock:' >&2
   profile_lock >&2 || true
   browser_id >&2 || true
+  # The version payload is what `browser_id` parses; print it whole so a Selkies
+  # or Chromium change to its shape is visible instead of looking like a timeout.
+  compose exec -T gateway sh -ec 'curl -sS --max-time 3 http://127.0.0.1:9223/json/version || true' >&2 || true
+  compose exec -T browser sh -ec 'curl -sS --max-time 3 --unix-socket /run/workstation-cdp/cdp.sock http://localhost/json/version || true' >&2 || true
   exit 1
 fi
 compose exec -T browser test -f /config/.ci-profile-witness
