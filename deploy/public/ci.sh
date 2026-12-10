@@ -44,6 +44,20 @@ check() {
     -v "$PWD/evidence/ui:/ci-ui" \
     workstation-ci-viewer node /m0/public/check.mjs "$1"
 }
+# The browser image changed base (Selkies 2.3 is a Rust binary and the image no
+# longer carries Nginx). Two things this repository mounts into it depend on
+# that layout, so assert them by name rather than discovering it as a mysterious
+# downstream failure: the custom init/service directories must exist, and the
+# CDP relay's interpreter must be present.
+browser_layout() {
+  compose exec -T browser sh -ec '
+    for dir in /custom-cont-init.d /custom-services.d; do
+      test -d "$dir" || { echo "missing $dir" >&2; exit 1; }
+    done
+    command -v python3 >/dev/null || { echo "missing python3 for the CDP relay" >&2; exit 1; }
+    command -v curl >/dev/null || { echo "missing curl for the healthcheck" >&2; exit 1; }
+  '
+}
 curlhere() { curl -sS --max-time 10 --resolve workstation.test:443:127.0.0.1 --cacert "$edge_dir/cert.pem" "$@"; }
 expect_status() {
   local wanted="$1" observed
@@ -170,6 +184,28 @@ viewer_user="$(docker run --rm --entrypoint sh workstation-ci-viewer -c 'printf 
 sudo chown -R "$viewer_user" "$state/ci-state"
 mkdir -p evidence/ui
 sudo chown "$viewer_user" evidence/ui
+# Bring the browser up first and check the layout the mounts depend on. Doing it
+# before the full `--wait` means a missing directory is reported as itself
+# rather than as whichever service happened to time out because of it.
+compose up -d --no-build --wait --wait-timeout 180 browser
+browser_layout
+compose exec -T browser sh -ec 'test -S /run/workstation-cdp/cdp.sock' ||
+  { echo 'the CDP relay did not create /run/workstation-cdp/cdp.sock; the Gateway cannot attach' >&2
+    compose logs --no-color --tail=60 browser >&2 || true
+    exit 1; }
+# The socket existing is not the same as it answering: the relay proxies to
+# 127.0.0.1:9222, and a Selkies release that changes when Chromium starts its
+# DevTools listener leaves an open socket in front of nothing. Ask through it.
+compose exec -T browser sh -ec '
+  code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 5 \
+    --unix-socket /run/workstation-cdp/cdp.sock http://localhost/json/version 2>&1 || true)
+  test "$code" = "200" || {
+    echo "the CDP socket answered [$code] instead of 200" >&2
+    echo "--- does Chromium listen on 9222 directly? ---" >&2
+    curl -sS -o /dev/null -w "direct 9222: %{http_code}\n" --max-time 5 http://127.0.0.1:9222/json/version 2>&1 || echo "direct 9222: refused" >&2
+    exit 1
+  }
+'
 compose up -d --no-build --wait --wait-timeout 360
 docker network connect dsh-workstation_workstation "$edge"
 install -m 0600 "$state/edge/routes.yml" "$edge_dir/.routes.tmp"
@@ -268,22 +304,18 @@ const [browser, gateway, gatewayPeer] = process.argv.slice(2)
   const document = await fetch(origin + '/browser/', { signal: AbortSignal.timeout(2000) })
   assert.equal(document.status, 200, 'Selkies HTML is reachable on the shared network')
   await document.body.cancel()
+  // Selkies 2.3 enforces this itself: /api/tokens is registered as
+  // Access::Master and the data socket requires a session token, so an
+  // unauthenticated caller gets 401 whether or not anything sits in front of
+  // it. A 403 with a proxy body would mean the old Nginx rule were still in
+  // play; 2xx would mean the control plane is open.
   for (const [path, method] of [
     ['/browser/api/websockets', 'GET'], ['/browser/api/websockets/', 'GET'], ['/browser/api/tokens', 'POST'],
   ]) {
     const headers = { 'X-Forwarded-For': gatewayPeer }
     const response = await fetch(origin + path, { method, headers, signal: AbortSignal.timeout(2000) })
-    assert.equal(response.status, 403, path)
-    assert.equal(await response.text(), 'Gateway required', path)
-    await new Promise((resolve, reject) => {
-      request(`https://${browser}:3001${path}`, {
-        method, headers, rejectUnauthorized: false, signal: AbortSignal.timeout(2000),
-      }, response => {
-        response.resume()
-        if (response.statusCode === 403) resolve()
-        else reject(Error(`Selkies TLS listener answered ${response.statusCode} for ${path}`))
-      }).on('error', reject).end()
-    })
+    assert.equal(response.status, 401, path + ' must refuse an unauthenticated caller')
+    await response.body?.cancel()
   }
   for (const url of [
     `http://${browser}:8082/`,
@@ -423,19 +455,36 @@ compose exec -T -u 1000:1000 browser touch /config/.ci-profile-witness
 compose kill -s SIGKILL browser
 compose up -d --no-build --force-recreate browser
 current=''
-for attempt in {1..60}; do
+started=$(date +%s)
+for attempt in {1..90}; do
   current="$(browser_id 2>/dev/null || true)"
   if [[ -n $current && $current != "$previous" ]]; then break; fi
   sleep 2
 done
+printf 'New CDP instance after %ss (previous %s, current %s)\n' \
+  "$(( $(date +%s) - started ))" "${previous:-none}" "${current:-none}"
 if [[ -z $current || $current == "$previous" ]]; then
   echo 'No new CDP instance after recreation. Chromium host and profile lock:' >&2
   profile_lock >&2 || true
   browser_id >&2 || true
+  # The version payload is what `browser_id` parses; print it whole so a Selkies
+  # or Chromium change to its shape is visible instead of looking like a timeout.
+  compose exec -T gateway sh -ec 'curl -sS --max-time 3 http://127.0.0.1:9223/json/version || true' >&2 || true
+  compose exec -T browser sh -ec 'curl -sS --max-time 3 --unix-socket /run/workstation-cdp/cdp.sock http://localhost/json/version || true' >&2 || true
   exit 1
 fi
 compose exec -T browser test -f /config/.ci-profile-witness
-compose up -d --no-build --wait --wait-timeout 120 browser gateway
+# Chromium is reachable well before the Gateway can attach: Selkies 2.3 starts a
+# compositor and a desktop first, and the Provider then has to reconnect through
+# the relay. Waiting on both at once turns that ordering into a healthcheck
+# timeout on the Gateway, so bring the browser up, wait for the socket to answer
+# again, and only then start the Gateway.
+compose up -d --no-build --wait --wait-timeout 180 browser
+for attempt in {1..60}; do
+  if compose exec -T gateway sh -ec 'curl -sS -o /dev/null --max-time 3 http://127.0.0.1:9223/json/version' 2>/dev/null; then break; fi
+  sleep 2
+done
+compose up -d --no-build --wait --wait-timeout 180 gateway
 echo 'Browser recreated. Gateway reached the new Chromium instance through the reused CDP socket volume.'
 check browser
 
