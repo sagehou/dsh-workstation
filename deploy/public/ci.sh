@@ -193,6 +193,19 @@ compose exec -T browser sh -ec 'test -S /run/workstation-cdp/cdp.sock' ||
   { echo 'the CDP relay did not create /run/workstation-cdp/cdp.sock; the Gateway cannot attach' >&2
     compose logs --no-color --tail=60 browser >&2 || true
     exit 1; }
+# The socket existing is not the same as it answering: the relay proxies to
+# 127.0.0.1:9222, and a Selkies release that changes when Chromium starts its
+# DevTools listener leaves an open socket in front of nothing. Ask through it.
+compose exec -T browser sh -ec '
+  code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 5 \
+    --unix-socket /run/workstation-cdp/cdp.sock http://localhost/json/version 2>&1 || true)
+  test "$code" = "200" || {
+    echo "the CDP socket answered [$code] instead of 200" >&2
+    echo "--- does Chromium listen on 9222 directly? ---" >&2
+    curl -sS -o /dev/null -w "direct 9222: %{http_code}\n" --max-time 5 http://127.0.0.1:9222/json/version 2>&1 || echo "direct 9222: refused" >&2
+    exit 1
+  }
+'
 compose up -d --no-build --wait --wait-timeout 360
 docker network connect dsh-workstation_workstation "$edge"
 install -m 0600 "$state/edge/routes.yml" "$edge_dir/.routes.tmp"
