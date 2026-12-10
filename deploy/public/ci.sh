@@ -184,8 +184,16 @@ viewer_user="$(docker run --rm --entrypoint sh workstation-ci-viewer -c 'printf 
 sudo chown -R "$viewer_user" "$state/ci-state"
 mkdir -p evidence/ui
 sudo chown "$viewer_user" evidence/ui
-compose up -d --no-build --wait --wait-timeout 360
+# Bring the browser up first and check the layout the mounts depend on. Doing it
+# before the full `--wait` means a missing directory is reported as itself
+# rather than as whichever service happened to time out because of it.
+compose up -d --no-build --wait --wait-timeout 180 browser
 browser_layout
+compose exec -T browser sh -ec 'test -S /run/workstation-cdp/cdp.sock' ||
+  { echo 'the CDP relay did not create /run/workstation-cdp/cdp.sock; the Gateway cannot attach' >&2
+    compose logs --no-color --tail=60 browser >&2 || true
+    exit 1; }
+compose up -d --no-build --wait --wait-timeout 360
 docker network connect dsh-workstation_workstation "$edge"
 install -m 0600 "$state/edge/routes.yml" "$edge_dir/.routes.tmp"
 mv "$edge_dir/.routes.tmp" "$edge_dir/routes.yml"
