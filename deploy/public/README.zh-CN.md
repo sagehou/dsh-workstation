@@ -186,7 +186,7 @@ MCP 启用时，Agent 先用 `mcp__browser__lease_status` 获取代次，再调�
 
 ### 输入门禁
 
-`browser-gate` 将操作者输入转发至 Selkies。Browser 内的 Nginx 仅接受 `workstation` 网上来自 Gateway 的数据 WebSocket 和令牌管理请求。门禁先释放已按住的输入，等 Selkies 确认后，Provider 才切换控制权。如果无法确认，门禁会在该连接仍有控制权时关闭它，由 Selkies 在断开时释放输入，并拒发本次租约。
+`browser-gate` 将操作者输入转发至 Selkies。未认证的数据 WebSocket 与未认证的 `POST /api/tokens` 由 Selkies 自身拒绝：前者绑定会话令牌，后者绑定 master token，而 master token 只存在于 Browser 容器内。`browser/selkies-guard.sh` 在启动时断言这两项拒绝，容器健康检查亦在每个周期重复该断言。门禁先释放已按住的输入，等 Selkies 确认后，Provider 才切换控制权。如果无法确认，门禁会在该连接仍有控制权时关闭它，由 Selkies 在断开时释放输入，并拒发本次租约。
 
 不碰浏览器即可检查：
 

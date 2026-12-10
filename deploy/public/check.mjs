@@ -224,13 +224,29 @@ try {
   // a fresh DSH_HOME has no version, the console offers one, and choosing it
   // installs and starts DSH without the image naming a release.
   if (phase === 'first-run') {
-    // The caller waits for the console route before starting this phase, so a
-    // single navigation is enough. A failure still names the page it landed on.
-    await page.goto(root + '/mgmt')
-    await page.waitForURL('**/_auth/login?*', { timeout: 30_000 }).catch(async error => {
+    // The caller waits for the console route with its own client, and the
+    // browser resolves the name through a different path: a successful curl
+    // does not mean this request has a route yet, and Traefik can answer one
+    // navigation with chrome-error before its provider settles. Retry the
+    // navigation, not the assertion — the phase still fails if the login screen
+    // never appears.
+    await until('the console to answer this client', async () => {
+      try {
+        await page.goto(root + '/mgmt', { timeout: 15_000 })
+      } catch {
+        await wait(2000)
+        return false
+      }
+      return page.url().includes('/_auth/login') ||
+        (await page.getByLabel('密码', { exact: true }).count()) > 0
+    }, 90_000).catch(async error => {
       const heading = await page.locator('h1, h2').first().innerText().catch(() => 'no heading')
-      throw Error('not at the login screen: settled at ' + page.url() + ' showing ' + heading + ' (' + error.message.split('\n')[0] + ')')
+      // chrome-error means the request never reached the edge at all, which is
+      // a routing or TLS problem rather than a console one.
+      const why = page.url().startsWith('chrome-error') ? 'the request never reached the edge' : heading
+      throw Error('not at the login screen: settled at ' + page.url() + ' showing ' + why + ' (' + error.message.split('\n')[0] + ')')
     })
+    await page.waitForURL('**/_auth/login?*', { timeout: 30_000 }).catch(() => {})
     await page.getByLabel('密码', { exact: true }).fill(password())
     await submit(page, '验证密码', '/_auth/password')
     await page.waitForURL('**/_auth/totp?*')

@@ -56,7 +56,7 @@ flowchart LR
 | 已有代理网 | Traefik 与 Gateway。Gateway 的公开和校验监听器绑定在这张网，并验证可信 Traefik 对端。 |
 | `workstation` | Runtime、Gateway 和 Browser。Traefik 也接入这张网，访问 DSH 和 Selkies HTTP。 |
 
-Browser 内的 Nginx 校验 Selkies 数据 WebSocket 和令牌管理请求的 Gateway 来源地址。Gateway 校验操作者会话后，将数据 WebSocket 交给输入门禁。Provider 管理端口和输入门禁只监听 Gateway 回环。Chromium 的 CDP TCP 只监听 Browser 回环，Browser 写入私有 Unix socket，Gateway 只读挂载。[拓扑和 CI](roadmap/public-compose.zh-CN.md)
+Selkies 在自身路由表中拒绝未认证的数据 WebSocket 与未认证的 `POST /api/tokens`：前者需要会话令牌，后者需要 master token，而 master token 只存在于 Browser 容器内。`browser/selkies-guard.sh` 在启动时断言这两项拒绝，容器健康检查会重复该断言。Gateway 校验操作者会话后，将数据 WebSocket 交给输入门禁。Provider 管理端口和输入门禁只监听 Gateway 回环。Chromium 的 CDP TCP 只监听 Browser 回环，Browser 写入私有 Unix socket，Gateway 只读挂载。[拓扑和 CI](roadmap/public-compose.zh-CN.md)
 
 `deploy/network.sh` 从 `WORKSTATION_SUBNET` 推导 Runtime 和 MCP 的 `.2`、`.3` 地址、Runtime 证书 SAN 和子网上半段的动态地址池。Browser 使用动态地址。
 

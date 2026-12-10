@@ -35,6 +35,27 @@ HUMAN 持权时按下的鼠标键，在权限移交给 Agent 后仍然按着—�
 
 可见上游行为本身是自洽的：它假定失去 mk-control 意味着客户端**正在离开**，因此把释放绑定在离开上。它留下的缺口恰恰就是 M0 实测的那种情况——连接仍然存活而权限被移除。
 
+### 在 Selkies 2.3 上仍适用之处
+
+当前发布的是 `2.3.0`，一次 Rust 重写。上面每一条都已对照该版本重新核实，而不是假定其延续：
+
+| 事实 | 2.2.1 依据 | 2.3.0 对应位置 |
+| --- | --- | --- |
+| 权限以 `MK_ACCESS,1` / `MK_ACCESS,0` 通告 | `websockets_mode.py:5312`、`:8356` | `crates/selkies/src/http/tokens.rs:243` 的 `mk_access_verdict()` |
+| 收回 mk-control 不会关闭连接 | `:8298` 的 `should_disconnect` | `provision()` 只替换表并运行 reconcile 钩子；只有令牌被撤或角色改变才断开 |
+| 释放原语存在且正确 | `:3103` 的 `_release_held_input()` | `crates/selkies/src/input/handler.rs:1605` 的 `reset_keyboard()`、`:1967` 的 `release_mouse_buttons()` |
+| 线缆帧是 `kr` 与零位移 `m` | `input_handler.py:9252-9256`、`:5885-5888` | 未变：`crates/selkies/src/input/dispatch.rs:300` 的 `"kr"` |
+| 没有设置暴露「权限丢失即释放」 | `settings.py` | 仍然没有；令牌表的 role 与 mk-control 仍是仅有的开关 |
+
+`public-compose` 腿每次运行都会重新证明该行为，这比任何行号都更有力：
+
+```
+Held pointer and key: automatic acquisition released both real Selkies presses before the Agent took the tab
+Held pointer: a client that vanished while holding a button left no press behind
+```
+
+若未来版本改变这一点，该腿会失败。这张表的用途是解释门禁**为什么**长成这样，而不是充当测试。
+
 ## 决策
 
 **不 fork、不修改 Selkies。** 在输入边界上增加一个小的维护层 `browser-input-gate`，重建缺失的状态转移。

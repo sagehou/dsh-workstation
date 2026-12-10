@@ -20,7 +20,6 @@ gateway/**
 !prototypes/m0/provider/recorder.js
 !prototypes/m0/provider/recordings.mjs
 !prototypes/m0/browser/
-!prototypes/m0/browser/relay.mjs
 # The input gate builds from the repository root, and this file is an allowlist:
 # without these entries the context arrives empty and every COPY fails. Listed
 # individually rather than as !browser-gate/ so node_modules and the tests stay
