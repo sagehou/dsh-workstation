@@ -11,15 +11,20 @@ error, so there is no code path from that file to a floating tag.
 
 ## Current deployment
 
-Runtime `0.2.5` and Gateway `0.1.3` are the last published images, built from [`2d68b68`](https://github.com/sagehou/dsh-workstation/commit/2d68b6800c21cd37fbdb793a4b661be443800ca4) for Linux amd64. **They predate the dependency upgrades and the first-run version selection on `main`**, so a deployment pinned to them runs older code than this repository describes.
+Runtime `0.2.6` and Gateway `0.1.4` are published for Linux amd64, built from [`be9c505`](https://github.com/sagehou/dsh-workstation/commit/be9c5051cc26eee0166dd292d8114bd09e05df17). Both images carry `org.opencontainers.image.revision = be9c505`, and `deploy/public/images.env` records their manifest-list digests:
 
-`deploy/public/images.env` now declares Runtime `0.2.6` and Gateway `0.1.4` without digests: the versions are staged for the publish workflow and are not yet buildable. Until that run completes, `deploy/public/images.sh` refuses both images by design. See [#65](https://github.com/sagehou/dsh-workstation/issues/65) for the remaining steps.
+| Image | Digest |
+| --- | --- |
+| `runtime:0.2.6` | `sha256:bc61098bd6b36911a6d6794f2df621b91927b3115dc6f552b653ac495fedc30d` |
+| `gateway:0.1.4` | `sha256:5b761a85b6578f39121b82cd2694aba5710181c327af2bf15fc853b04ce7bb24` |
 
-Use the commit recorded in `deploy/public/release-commit` on `main` for the matching Compose files and image digests. Regenerate the Traefik routes from that checkout. [Image inventory](../deploy/public/images.env) · [Publish run](https://github.com/sagehou/dsh-workstation/actions/runs/46235505030) · [Deployment instructions](../deploy/public/README.md#traefik)
+Use the commit recorded in `deploy/public/release-commit` on `main` for the matching Compose files and image digests. Regenerate the Traefik routes from that checkout. [Image inventory](../deploy/public/images.env) · [Publish run](https://github.com/sagehou/dsh-workstation/actions/runs/48482012463) · [Deployment instructions](../deploy/public/README.md#traefik)
+
+The previous published pair was Runtime `0.2.5` and Gateway `0.1.3`, built from `2d68b68`. It predates the dependency upgrades and the first-run version selection, so it is a rollback target only, not a description of what this repository currently contains.
 
 Gateway updates browser ownership and recording status as they change, and retains the operator's manual lock across recreation. Browser takeover waits for the active Agent call. The Compose drill verifies the first workspace, upgrade progress and compatibility failures, and the same Browser Bundle before and after upgrading from DSH `0.2.2-rc.1` to `0.2.2-rc.5`. The restore drill verifies the matching DSH version, Profile, plugin settings and shared skills. [Compose drill](https://github.com/sagehou/dsh-workstation/actions/runs/46234858907/job/141258569600) · [M1](https://github.com/sagehou/dsh-workstation/actions/runs/46234858909)
 
-The previous deployment uses Runtime `0.2.4` and Gateway `0.1.2`. Use its matching checkout and pinned digests for rollback. Earlier deployment commits include `0381396`, `0e1ef08` and `81feffd`. [Previous deployment](https://github.com/sagehou/dsh-workstation/commit/f770450d10e4a9f2a674ff0ddc691f20df0c1819) · [Previous publish run](https://github.com/sagehou/dsh-workstation/actions/runs/46018906944)
+An earlier deployment uses Runtime `0.2.4` and Gateway `0.1.2`. Use its matching checkout and pinned digests for rollback. Earlier deployment commits include `0381396`, `0e1ef08` and `81feffd`. [Earlier deployment](https://github.com/sagehou/dsh-workstation/commit/f770450d10e4a9f2a674ff0ddc691f20df0c1819) · [Earlier publish run](https://github.com/sagehou/dsh-workstation/actions/runs/46018906944)
 
 ## What guarantees the chain
 
