@@ -12,6 +12,31 @@
 - **Traefik** 须已在同一台 Docker 主机运行。确认它所在的可信 Docker 网络、HTTPS 入口、证书 resolver，以及 file provider 监视的宿主机目录。CI 按摘要固定 `v3.7.14`、`v3.7.19` 与 `v3.8.1`，并用全栈测试覆盖三者；具体跑哪些版本由 `deploy/public/traefik-matrix.env` 决定。[兼容性矩阵](../../docs/roadmap/public-compose.zh-CN.md#traefik-兼容性矩阵)
 - 核对工作台子网与宿主机路由及已有 Docker 网络是否冲突。[网络地址](#网络地址)
 
+## 采集主机基线
+
+在目标主机上、从部署用的检出目录先跑这一步。它只读取版本、地址和路径，不改动任何东西，输出的报告可直接贴进部署 Issue。
+
+```bash
+WORKSTATION_TRAEFIK_DYNAMIC=/srv/traefik/dynamic \
+  bash deploy/public/preflight.sh \
+    --domain workstation.example.net --proxy proxy --traefik traefik \
+    --output preflight.md
+```
+
+它回答五个问题，对无法检查的会明确说明：
+
+| 检查 | 何时阻断 |
+| --- | --- |
+| 主机基线 | 架构不是 `linux/amd64` |
+| Docker | 缺少二进制、守护进程或 Compose v2 插件 |
+| 已发布镜像 | `deploy/public/images.sh` 拒绝解析某个引用 |
+| 子网 | `deploy/network.sh check` 发现重叠 |
+| Traefik | 容器不存在或未运行、未接入代理网络，或 file provider 目录缺失/不可写 |
+
+警告是需要判断的事项，不是缺陷：Engine 低于 28、Traefik 版本不在矩阵内、域名在本机解析不了，都会报告后继续。只有阻断性问题才返回非零。
+
+`--skip-docker` 只做主机基线，适合在安装 Docker 之前使用。
+
 ## 网络地址
 
 Runtime、Gateway 和 Browser 共用 `workstation`。Traefik 加入该网络以访问 DSH 和 Selkies，并沿用现有代理网访问 Gateway 和 ForwardAuth。

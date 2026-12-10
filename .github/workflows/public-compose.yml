@@ -97,6 +97,11 @@ jobs:
           persist-credentials: false
       - name: Test derivation and the overlap preflight
         run: bash deploy/test/network.test.sh
+      - name: Test the target-host preflight
+        # Pure shell with a stub docker, so it runs before any daemon exists.
+        # The preflight is what a target host runs first, and a regression there
+        # would either block a valid host or hide an invalid one.
+        run: bash deploy/test/preflight.test.sh
       - name: Test the published image resolver
         # Pure shell, no registry access: it checks that an unpublished or
         # malformed entry is refused rather than resolved to a floating tag.

@@ -12,6 +12,36 @@ English · [简体中文](README.zh-CN.md)
 - Use **Traefik** already running on the same Docker host. Identify its trusted Docker network, HTTPS entrypoint, certificate resolver, and the directory watched by its file provider. CI pins and exercises `v3.7.14`, `v3.7.19` and `v3.8.1` through the full stack; the matrix in `deploy/public/traefik-matrix.env` is what decides which versions run. [Compatibility matrix](../../docs/roadmap/public-compose.md#traefik-compatibility-matrix)
 - Check the workstation subnet against host routes and Docker networks. [Network addresses](#network-addresses)
 
+## Collect the host baseline
+
+Run this first on the target host, from the deployment checkout. It reads
+versions, addresses and paths, changes nothing, and prints a report you can
+paste into the deployment Issue.
+
+```bash
+WORKSTATION_TRAEFIK_DYNAMIC=/srv/traefik/dynamic \
+  bash deploy/public/preflight.sh \
+    --domain workstation.example.net --proxy proxy --traefik traefik \
+    --output preflight.md
+```
+
+It answers five questions, and names the ones it could not:
+
+| Check | Blocking when |
+| --- | --- |
+| Host baseline | the architecture is not `linux/amd64` |
+| Docker | the binary, the daemon, or the Compose v2 plugin is missing |
+| Published images | `deploy/public/images.sh` refuses a reference |
+| Subnet | `deploy/network.sh check` finds an overlap |
+| Traefik | the container is absent or not running, not on the proxy network, or the file-provider directory is missing or not writable |
+
+A warning is a decision, not a defect: an engine below 28, a Traefik version
+outside the matrix, or a hostname that does not resolve here are reported and
+the run continues. The exit status is non-zero only for a blocking failure.
+
+`--skip-docker` limits it to the host baseline, which is useful before Docker is
+installed.
+
 ## Network addresses
 
 Runtime, Gateway and Browser share `workstation`. Traefik joins it to reach DSH
