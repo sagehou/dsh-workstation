@@ -1,5 +1,7 @@
 # Target-host deployment checklist
 
+English · [简体中文](deployment-checklist.zh-CN.md)
+
 Issue #6 asks for a deployment on a real host and for the evidence that goes
 with it. This file is that checklist: each item names the command, what a pass
 looks like, and where the evidence goes.
