@@ -338,4 +338,22 @@ docker compose --env-file .env.public stop && (
 
 Restore into an empty `auth-data` volume with the stack stopped. Use the matching `.workstation/secrets/auth-key`, preserve numeric owners and modes, and keep the public domain for Passkeys. The Runtime generates fresh launch URLs.
 
+The Runtime's own `dsh-runtime backup` covers DSH_HOME for a version rollback and
+deliberately excludes the reinstallable caches. It does not cover the workspace,
+Chromium profile, Gateway database, Provider state or secrets, so the deployment
+has a second tool for those:
+
+```bash
+docker compose --env-file .env.public stop
+bash deploy/public/dr-backup.sh backup  --to /var/backups/workstation
+bash deploy/public/dr-backup.sh verify  --from /var/backups/workstation/dr-<stamp>
+bash deploy/public/dr-backup.sh restore --from /var/backups/workstation/dr-<stamp>
+bash deploy/public/dr-backup.sh list    --to /var/backups/workstation
+```
+
+It refuses to run against a live stack, refuses to restore over a non-empty
+target, and checks every archive against its manifest before writing anything.
+The archive holds the TOTP encryption key and the Gateway database: keep it off
+the host. [Full deployment checklist](../../docs/deployment-checklist.md)
+
 Only Traefik publishes ports. The shared desktop opens in its own tab. [Test evidence](../../docs/roadmap/public-compose.md)
