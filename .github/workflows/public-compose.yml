@@ -102,6 +102,11 @@ jobs:
         # The preflight is what a target host runs first, and a regression there
         # would either block a valid host or hide an invalid one.
         run: bash deploy/test/preflight.test.sh
+      - name: Test the deployment backup and restore guards
+        # Also stubbed. These assert the refusals — a live stack, an occupied
+        # target, a tampered archive — because those are what turn a restore
+        # into a second outage.
+        run: bash deploy/test/dr-backup.test.sh
       - name: Test the published image resolver
         # Pure shell, no registry access: it checks that an unpublished or
         # malformed entry is refused rather than resolved to a floating tag.

@@ -317,4 +317,16 @@ docker compose --env-file .env.public stop && (
 
 停止工作台后，将备份还原到空的 `auth-data` 卷。使用匹配的 `.workstation/secrets/auth-key`，保留归档中的数字 UID/GID 和权限，保留 Passkey 使用的公网域名。Runtime 会重新生成启动 URL。
 
+Runtime 自带的 `dsh-runtime backup` 只覆盖 DSH_HOME，用于版本回退，且有意排除可重装的缓存。它不包含 workspace、Chromium profile、Gateway 数据库、Provider 状态和密钥，因此部署另有一个工具：
+
+```bash
+docker compose --env-file .env.public stop
+bash deploy/public/dr-backup.sh backup  --to /var/backups/workstation
+bash deploy/public/dr-backup.sh verify  --from /var/backups/workstation/dr-<stamp>
+bash deploy/public/dr-backup.sh restore --from /var/backups/workstation/dr-<stamp>
+bash deploy/public/dr-backup.sh list    --to /var/backups/workstation
+```
+
+它在栈运行中拒绝执行，在目标非空时拒绝还原，并在写入前用清单校验每个归档。归档含 TOTP 加密密钥与 Gateway 数据库：请移出本机保存。[完整部署清单](../../docs/deployment-checklist.md)
+
 只有 Traefik 发布端口。共享桌面在独立标签页打开。[测试证据](../../docs/roadmap/public-compose.zh-CN.md)
