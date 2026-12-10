@@ -9,7 +9,7 @@ English · [简体中文](README.zh-CN.md)
 - Use a **Linux amd64** host with rootful Docker Engine 28+ and Compose v2. Use a non-root user with Docker access. No registry credential is needed: the workstation images are public.
 - The release publishes `linux/amd64` only. Do not run it on another architecture.
 - Point **DNS** at the Traefik host. Traefik serves public ports 80 and 443 and manages the certificates.
-- Use **Traefik** already running on the same Docker host. Identify its trusted Docker network, HTTPS entrypoint, certificate resolver, and the directory watched by its file provider. CI pins and exercises `v3.7.14` and `v3.7.19` through the full stack. [Compatibility matrix](../../docs/roadmap/public-compose.md#traefik-compatibility-matrix)
+- Use **Traefik** already running on the same Docker host. Identify its trusted Docker network, HTTPS entrypoint, certificate resolver, and the directory watched by its file provider. CI pins and exercises `v3.7.14`, `v3.7.19` and `v3.8.1` through the full stack; the matrix in `deploy/public/traefik-matrix.env` is what decides which versions run. [Compatibility matrix](../../docs/roadmap/public-compose.md#traefik-compatibility-matrix)
 - Check the workstation subnet against host routes and Docker networks. [Network addresses](#network-addresses)
 
 ## Network addresses

@@ -11,7 +11,11 @@ error, so there is no code path from that file to a floating tag.
 
 ## Current deployment
 
-Runtime `0.2.5` and Gateway `0.1.3` are built from [`2d68b68`](https://github.com/sagehou/dsh-workstation/commit/2d68b6800c21cd37fbdb793a4b661be443800ca4) for Linux amd64. Use the commit recorded in `deploy/public/release-commit` on `main` for the matching Compose files and image digests. Regenerate the Traefik routes from that checkout. [Image inventory](../deploy/public/images.env) · [Publish run](https://github.com/sagehou/dsh-workstation/actions/runs/46235505030) · [Deployment instructions](../deploy/public/README.md#traefik)
+Runtime `0.2.5` and Gateway `0.1.3` are the last published images, built from [`2d68b68`](https://github.com/sagehou/dsh-workstation/commit/2d68b6800c21cd37fbdb793a4b661be443800ca4) for Linux amd64. **They predate the dependency upgrades and the first-run version selection on `main`**, so a deployment pinned to them runs older code than this repository describes.
+
+`deploy/public/images.env` now declares Runtime `0.2.6` and Gateway `0.1.4` without digests: the versions are staged for the publish workflow and are not yet buildable. Until that run completes, `deploy/public/images.sh` refuses both images by design. See [#65](https://github.com/sagehou/dsh-workstation/issues/65) for the remaining steps.
+
+Use the commit recorded in `deploy/public/release-commit` on `main` for the matching Compose files and image digests. Regenerate the Traefik routes from that checkout. [Image inventory](../deploy/public/images.env) · [Publish run](https://github.com/sagehou/dsh-workstation/actions/runs/46235505030) · [Deployment instructions](../deploy/public/README.md#traefik)
 
 Gateway updates browser ownership and recording status as they change, and retains the operator's manual lock across recreation. Browser takeover waits for the active Agent call. The Compose drill verifies the first workspace, upgrade progress and compatibility failures, and the same Browser Bundle before and after upgrading from DSH `0.2.2-rc.1` to `0.2.2-rc.5`. The restore drill verifies the matching DSH version, Profile, plugin settings and shared skills. [Compose drill](https://github.com/sagehou/dsh-workstation/actions/runs/46234858907/job/141258569600) · [M1](https://github.com/sagehou/dsh-workstation/actions/runs/46234858909)
 
