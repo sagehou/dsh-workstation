@@ -56,7 +56,7 @@ flowchart LR
 | Existing proxy | Traefik and Gateway. Gateway binds its public and verify listeners here and verifies the expected Traefik peer. |
 | `workstation` | Runtime, Gateway and Browser. Traefik also joins this network to reach DSH and Selkies HTTP. |
 
-Browser's Nginx checks the Gateway source address for the Selkies data WebSocket and token administration. Gateway routes the data WebSocket through its input gate after checking the operator's session. Provider control and the input gate listen on Gateway loopback. Browser binds Chromium's CDP TCP listener to loopback and writes a private Unix socket that Gateway mounts read-only. [Topology and CI](roadmap/public-compose.md)
+Selkies refuses an unauthenticated data WebSocket and an unauthenticated `POST /api/tokens` in its own route table: the socket needs a session token and token administration needs the master token, which exists only inside the Browser container. `browser/selkies-guard.sh` asserts both refusals at startup and the container healthcheck repeats the assertion. Gateway routes the data WebSocket through its input gate after checking the operator's session. Provider control and the input gate listen on Gateway loopback. Browser binds Chromium's CDP TCP listener to loopback and writes a private Unix socket that Gateway mounts read-only. [Topology and CI](roadmap/public-compose.md)
 
 `deploy/network.sh` derives static Runtime and MCP addresses at offsets `.2` and `.3`, the Runtime certificate SAN, and the upper-half dynamic pool from `WORKSTATION_SUBNET`. Browser uses a dynamic address.
 

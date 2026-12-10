@@ -21,6 +21,13 @@ This is not a UI problem. A front-end toggle cannot fix it: the state that is st
 
 ## What the pinned upstream actually does
 
+> **Read this table as the 2.2.1 record it is.** The line numbers below point
+> into the Python server that shipped with `2.2.1`. Selkies 2.3 replaced it with
+> a Rust binary, so those files no longer exist and the numbers are history, not
+> navigation. The *behaviour* still holds: see
+> [Where this still applies](#where-this-still-applies-on-selkies-23) for the
+> 2.3 equivalents, verified against `2.3.0`.
+
 Verified against the exact pinned Selkies `2.2.1` (`d6b9351421bd503ffa89bdee78e2bce758b1ffe5`), not from memory:
 
 | Fact | Evidence |
@@ -33,6 +40,30 @@ Verified against the exact pinned Selkies `2.2.1` (`d6b9351421bd503ffa89bdee78e2
 | No setting exposes release-on-authority-loss; `enable_collab` and the token table role/slot are the only knobs. | `settings.py`, `sessions._mk_access_verdict()` at `:88` |
 
 So the upstream behaviour is internally consistent: it assumes losing mk-control means a *departing* client, and it ties release to departure. The gap this leaves is precisely the case M0 exercised — authority removed while the connection stays alive.
+
+### Where this still applies on Selkies 2.3
+
+The package that ships today is `2.3.0`, a Rust rewrite. Every fact above was
+re-checked against that release rather than assumed to carry over:
+
+| Fact | 2.2.1 evidence | 2.3.0 equivalent |
+| --- | --- | --- |
+| Authority is announced as `MK_ACCESS,1` / `MK_ACCESS,0` | `websockets_mode.py:5312`, `:8356` | `mk_access_verdict()` in `crates/selkies/src/http/tokens.rs:243` |
+| Revoking mk-control does not close the socket | `should_disconnect` at `:8298` | `provision()` replaces the table and runs the reconcile hooks; a connection closes only on a revoked token or a changed role |
+| The release primitive exists and is correct | `_release_held_input()` at `:3103` | `reset_keyboard()` at `crates/selkies/src/input/handler.rs:1605`, `release_mouse_buttons()` at `:1967` |
+| The wire frames are `kr` and a zero-delta `m` | `input_handler.py:9252-9256`, `:5885-5888` | unchanged: `"kr"` at `crates/selkies/src/input/dispatch.rs:300` |
+| No setting exposes release-on-authority-loss | `settings.py` | still none; the token table's role and mk-control remain the only knobs |
+
+The `public-compose` leg re-proves the behaviour on every run, which is stronger
+evidence than any line number:
+
+```
+Held pointer and key: automatic acquisition released both real Selkies presses before the Agent took the tab
+Held pointer: a client that vanished while holding a button left no press behind
+```
+
+If a future release changes this, that leg fails. The table exists to explain
+*why* the gate is shaped this way, not to be the test.
 
 ## Decision
 

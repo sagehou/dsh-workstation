@@ -200,7 +200,7 @@ For a lost connection or tab, create a new DSH session and grant it a lease. To 
 
 ### The input gate
 
-`browser-gate` forwards operator input to Selkies. Browser's Nginx accepts the data WebSocket and token administration only from Gateway on `workstation`. The gate releases held input and waits for Selkies to acknowledge it before Provider changes authority. If it cannot confirm release, it closes the socket while it still holds authority so Selkies releases held input on disconnect, and the lease is refused.
+`browser-gate` forwards operator input to Selkies. Selkies itself refuses an unauthenticated data WebSocket and an unauthenticated `POST /api/tokens`: the routes are bound to a session token and to the master token respectively, and the master token exists only inside the Browser container. `browser/selkies-guard.sh` asserts both refusals at startup, and the container healthcheck repeats the assertion every interval. The gate releases held input and waits for Selkies to acknowledge it before Provider changes authority. If it cannot confirm release, it closes the socket while it still holds authority so Selkies releases held input on disconnect, and the lease is refused.
 
 Check it without touching the browser:
 
