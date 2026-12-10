@@ -77,8 +77,13 @@ services:
       test: ["CMD", "workstation-gateway", "health"]
       interval: 10s
       timeout: 5s
-      retries: 5
-      start_period: 60s
+      # The chain is DSH -> Gateway -> input gate -> Provider -> Chromium, and a
+      # Browser restart breaks it for as long as Selkies takes to bring up its
+      # compositor, desktop and Chromium. Measured with Selkies 2.3: 62s before a
+      # new CDP target existed, so the previous 5x10s window marked a healthy
+      # Gateway unhealthy in the middle of a Browser replacement.
+      retries: 12
+      start_period: 90s
 
   gateway-admin:
     profiles: [maintenance]

@@ -474,7 +474,17 @@ if [[ -z $current || $current == "$previous" ]]; then
   exit 1
 fi
 compose exec -T browser test -f /config/.ci-profile-witness
-compose up -d --no-build --wait --wait-timeout 120 browser gateway
+# Chromium is reachable well before the Gateway can attach: Selkies 2.3 starts a
+# compositor and a desktop first, and the Provider then has to reconnect through
+# the relay. Waiting on both at once turns that ordering into a healthcheck
+# timeout on the Gateway, so bring the browser up, wait for the socket to answer
+# again, and only then start the Gateway.
+compose up -d --no-build --wait --wait-timeout 180 browser
+for attempt in {1..60}; do
+  if compose exec -T gateway sh -ec 'curl -sS -o /dev/null --max-time 3 http://127.0.0.1:9223/json/version' 2>/dev/null; then break; fi
+  sleep 2
+done
+compose up -d --no-build --wait --wait-timeout 180 gateway
 echo 'Browser recreated. Gateway reached the new Chromium instance through the reused CDP socket volume.'
 check browser
 
