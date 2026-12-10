@@ -9,7 +9,7 @@
 - **主机**需要 Linux amd64、以 root 运行的 Docker Engine 28+ 和 Compose v2。用有 Docker 权限的非 root 用户执行。不需要镜像仓库凭据：工作台镜像为公开包。
 - 发布仅提供 `linux/amd64`。不要在其他架构上运行。
 - **DNS** 将工作台域名指向 Traefik 所在主机。Traefik 提供公网端口 80 和 443，并管理证书。
-- **Traefik** 须已在同一台 Docker 主机运行。确认它所在的可信 Docker 网络、HTTPS 入口、证书 resolver，以及 file provider 监视的宿主机目录。CI 按摘要固定 `v3.7.14` 与 `v3.7.19`，并用全栈测试覆盖两者。[兼容性矩阵](../../docs/roadmap/public-compose.zh-CN.md#traefik-兼容性矩阵)
+- **Traefik** 须已在同一台 Docker 主机运行。确认它所在的可信 Docker 网络、HTTPS 入口、证书 resolver，以及 file provider 监视的宿主机目录。CI 按摘要固定 `v3.7.14`、`v3.7.19` 与 `v3.8.1`，并用全栈测试覆盖三者；具体跑哪些版本由 `deploy/public/traefik-matrix.env` 决定。[兼容性矩阵](../../docs/roadmap/public-compose.zh-CN.md#traefik-兼容性矩阵)
 - 核对工作台子网与宿主机路由及已有 Docker 网络是否冲突。[网络地址](#网络地址)
 
 ## 网络地址
