@@ -327,6 +327,6 @@ bash deploy/public/dr-backup.sh restore --from /var/backups/workstation/dr-<stam
 bash deploy/public/dr-backup.sh list    --to /var/backups/workstation
 ```
 
-它在栈运行中拒绝执行，在目标非空时拒绝还原，并在写入前用清单校验每个归档。归档含 TOTP 加密密钥与 Gateway 数据库：请移出本机保存。[完整部署清单](../../docs/deployment-checklist.md)
+它在栈运行中拒绝执行，在目标非空时拒绝还原，并在写入前用清单校验每个归档。归档含 TOTP 加密密钥与 Gateway 数据库：请移出本机保存。[完整部署清单](../../docs/deployment-checklist.zh-CN.md)
 
 只有 Traefik 发布端口。共享桌面在独立标签页打开。[测试证据](../../docs/roadmap/public-compose.zh-CN.md)
