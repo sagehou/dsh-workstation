@@ -139,7 +139,11 @@ services:
   browser:
     # Chromium records the hostname in its persistent profile lock.
     hostname: dsh-workstation-chromium
-    image: lscr.io/linuxserver/chromium:075b0b99-ls64@sha256:6d2a8da6a45d4083a7287211a619ca29fdb518ebea0ef562c27392ba2f6698d2
+    # Selkies 2.3 (Rust) binds its own port: the image's Nginx no longer sits
+    # in front of it. Direct-access refusal is enforced by Selkies' route table,
+    # and browser/selkies-guard.sh proves it holds before the container reports
+    # healthy.
+    image: lscr.io/linuxserver/chromium:227704bc-ls67@sha256:669d4cd25ce58f2b06be2fb6db9b2443d338e34f753ef7280b520bd6139727be
     restart: unless-stopped
     shm_size: 1gb
     environment:
@@ -181,8 +185,13 @@ services:
     healthcheck:
       test:
         - CMD-SHELL
+        # Unauthenticated control requests must still be refused. This is the
+        # same property selkies-guard.sh asserts at startup, re-checked here so
+        # a Selkies upgrade that weakens it takes the container out of service
+        # instead of leaving a healthy label on an open control plane.
         - >-
-          test "$$(curl -sS --max-time 2 http://127.0.0.1:3000/browser/api/websockets)" = 'Gateway required' &&
+          test "$$(curl -sS -o /dev/null -w '%{http_code}' --max-time 2 -X POST
+          http://127.0.0.1:3000/browser/api/tokens -d '{}')" = '401' &&
           curl -fsS --max-time 2 -o /dev/null http://127.0.0.1:3000/browser/api/health
       interval: 10s
       timeout: 5s

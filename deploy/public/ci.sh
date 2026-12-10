@@ -44,6 +44,20 @@ check() {
     -v "$PWD/evidence/ui:/ci-ui" \
     workstation-ci-viewer node /m0/public/check.mjs "$1"
 }
+# The browser image changed base (Selkies 2.3 is a Rust binary and the image no
+# longer carries Nginx). Two things this repository mounts into it depend on
+# that layout, so assert them by name rather than discovering it as a mysterious
+# downstream failure: the custom init/service directories must exist, and the
+# CDP relay's interpreter must be present.
+browser_layout() {
+  compose exec -T browser sh -ec '
+    for dir in /custom-cont-init.d /custom-services.d; do
+      test -d "$dir" || { echo "missing $dir" >&2; exit 1; }
+    done
+    command -v python3 >/dev/null || { echo "missing python3 for the CDP relay" >&2; exit 1; }
+    command -v curl >/dev/null || { echo "missing curl for the healthcheck" >&2; exit 1; }
+  '
+}
 curlhere() { curl -sS --max-time 10 --resolve workstation.test:443:127.0.0.1 --cacert "$edge_dir/cert.pem" "$@"; }
 expect_status() {
   local wanted="$1" observed
@@ -171,6 +185,7 @@ sudo chown -R "$viewer_user" "$state/ci-state"
 mkdir -p evidence/ui
 sudo chown "$viewer_user" evidence/ui
 compose up -d --no-build --wait --wait-timeout 360
+browser_layout
 docker network connect dsh-workstation_workstation "$edge"
 install -m 0600 "$state/edge/routes.yml" "$edge_dir/.routes.tmp"
 mv "$edge_dir/.routes.tmp" "$edge_dir/routes.yml"
@@ -268,22 +283,18 @@ const [browser, gateway, gatewayPeer] = process.argv.slice(2)
   const document = await fetch(origin + '/browser/', { signal: AbortSignal.timeout(2000) })
   assert.equal(document.status, 200, 'Selkies HTML is reachable on the shared network')
   await document.body.cancel()
+  // Selkies 2.3 enforces this itself: /api/tokens is registered as
+  // Access::Master and the data socket requires a session token, so an
+  // unauthenticated caller gets 401 whether or not anything sits in front of
+  // it. A 403 with a proxy body would mean the old Nginx rule were still in
+  // play; 2xx would mean the control plane is open.
   for (const [path, method] of [
     ['/browser/api/websockets', 'GET'], ['/browser/api/websockets/', 'GET'], ['/browser/api/tokens', 'POST'],
   ]) {
     const headers = { 'X-Forwarded-For': gatewayPeer }
     const response = await fetch(origin + path, { method, headers, signal: AbortSignal.timeout(2000) })
-    assert.equal(response.status, 403, path)
-    assert.equal(await response.text(), 'Gateway required', path)
-    await new Promise((resolve, reject) => {
-      request(`https://${browser}:3001${path}`, {
-        method, headers, rejectUnauthorized: false, signal: AbortSignal.timeout(2000),
-      }, response => {
-        response.resume()
-        if (response.statusCode === 403) resolve()
-        else reject(Error(`Selkies TLS listener answered ${response.statusCode} for ${path}`))
-      }).on('error', reject).end()
-    })
+    assert.equal(response.status, 401, path + ' must refuse an unauthenticated caller')
+    await response.body?.cancel()
   }
   for (const url of [
     `http://${browser}:8082/`,
