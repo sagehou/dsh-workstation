@@ -262,7 +262,10 @@ func (g *gateway) runtimePage(r *http.Request, s session, p page) page {
 	p.Recent = stepped(s)
 	p.Runtime = readRuntimeState(root)
 	p.Upgrade = readUpgradeStatus(root)
-	inventoryCtx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	// The inventory makes three sequential maintenance calls. versions and
+	// dist-tags each run pnpm view against registry.npmjs.org, which takes
+	// several seconds on a slow network; 8 seconds cut the version list off.
+	inventoryCtx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
 	g.fetchInventory(r.WithContext(inventoryCtx), &p)
 	return p
