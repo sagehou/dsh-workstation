@@ -338,6 +338,10 @@ func (g *gateway) public(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		_, _ = w.Write(uiJS)
 		return
+	case "GET /_auth/theme.js":
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		_, _ = w.Write(themeJS)
+		return
 	}
 
 	// Passive polling must not extend an otherwise idle session.

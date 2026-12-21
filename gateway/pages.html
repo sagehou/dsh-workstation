@@ -6,13 +6,12 @@
   <meta name="color-scheme" content="light dark">
   <meta name="csrf-token" content="{{.CSRF}}">
   <title>{{.Title}} · DSH Workstation</title>
+  <script src="/_auth/theme.js"></script>
   <link rel="stylesheet" href="/_auth/style.css">
   {{if or (eq .View "login") (eq .View "account")}}
   <script src="/_auth/passkey.js" defer></script>
   {{end}}
-  {{if or (eq .View "login") (eq .View "account") (eq .View "operations") (eq .View "upgrade") (eq .View "backup") (eq .View "restore") (eq .View "control")}}
   <script src="/_auth/ui.js" defer></script>
-  {{end}}
 </head>
 {{$signIn := or (eq .View "login") (eq .View "totp") (eq .View "recovery")}}
 <body class="{{if $signIn}}auth-page{{else}}workspace{{end}}">
@@ -20,6 +19,7 @@
   {{if $signIn}}
   <header class="auth-brand">
     {{template "brand"}}
+    {{template "theme-switcher"}}
   </header>
   {{else}}
   {{template "rail" .}}
@@ -47,7 +47,7 @@
       {{if .BrowserEnabled}}<p class="visually-hidden" role="status" data-browser-announcement></p>{{end}}
       <div{{if .BrowserEnabled}} data-browser-controls{{end}}>{{template "browser" .}}</div>
       {{else if eq .View "account"}}{{template "account" .}}
-      {{else if eq .View "dsh-unavailable"}}<a class="button primary" href="/mgmt">查看 Runtime 状态</a>
+      {{else if eq .View "dsh-unavailable"}}<section class="panel empty"><p>DSH 服务尚未就绪。</p><a class="button primary" href="/mgmt">查看 Runtime 状态</a></section>
       {{else}}{{template "account-task" .}}
       {{end}}
     </div>
@@ -56,19 +56,59 @@
 </html>
 
 {{define "brand"}}
-<span class="brand"><span class="brand-mark" aria-hidden="true"></span><span>DSH Workstation</span></span>
+<span class="brand">
+  <span class="brand-mark" aria-hidden="true">
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4.5 5.25L7.5 8L4.5 10.75"/>
+      <path d="M9 10.75H12"/>
+    </svg>
+  </span>
+  <span class="brand-name">DSH Workstation</span>
+</span>
+{{end}}
+
+{{define "theme-switcher"}}
+<div class="theme-switch" role="group" aria-label="主题模式" data-theme-switch hidden>
+  <button type="button" data-theme-value="system" aria-label="跟随系统" title="跟随系统" aria-pressed="true">
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="2" y="2.5" width="12" height="8.5" rx="1.5"/>
+      <path d="M5.5 13.5h5M8 11v2.5"/>
+    </svg>
+  </button>
+  <button type="button" data-theme-value="light" aria-label="浅色模式" title="浅色模式" aria-pressed="false">
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <circle cx="8" cy="8" r="3"/>
+      <path d="M8 1.75v1.5M8 12.75v1.5M1.75 8h1.5M12.75 8h1.5M3.58 3.58l1.06 1.06M11.36 11.36l1.06 1.06M12.42 3.58l-1.06 1.06M4.64 11.36l-1.06 1.06"/>
+    </svg>
+  </button>
+  <button type="button" data-theme-value="dark" aria-label="深色模式" title="深色模式" aria-pressed="false">
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M13.25 9.8A5.5 5.5 0 0 1 6.2 2.75a5.5 5.5 0 1 0 7.05 7.05Z"/>
+    </svg>
+  </button>
+</div>
 {{end}}
 
 {{define "rail"}}
 <header class="rail">
-  <a class="rail-home" href="/mgmt">{{template "brand"}}</a>
+  <div class="rail-top">
+    <a class="rail-home" href="/mgmt">{{template "brand"}}</a>
+  </div>
   <nav class="rail-nav" aria-label="控制台">
-    <a href="/mgmt"{{if or (eq .View "operations") (eq .View "upgrade")}} aria-current="page"{{end}}><span class="icon icon-overview" aria-hidden="true"></span>概览</a>
-    {{if .BrowserEnabled}}<a href="/mgmt/browser"{{if eq .View "control"}} aria-current="page"{{end}}><span class="icon icon-browser" aria-hidden="true"></span>浏览器</a>{{end}}
-    <a href="/mgmt/backup"{{if or (eq .View "backup") (eq .View "restore")}} aria-current="page"{{end}}><span class="icon icon-backup" aria-hidden="true"></span>备份</a>
-    <a href="/mgmt/account"{{if eq .View "account"}} aria-current="page"{{end}}><span class="icon icon-account" aria-hidden="true"></span>账户</a>
+    <a href="/mgmt"{{if or (eq .View "operations") (eq .View "upgrade")}} aria-current="page"{{end}}><svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg><span>概览</span></a>
+    {{if .BrowserEnabled}}
+    <a href="/mgmt/browser"{{if eq .View "control"}} aria-current="page"{{end}}><svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.75" y="2.5" width="12.5" height="11" rx="1.75"/><path d="M1.75 5.75h12.5"/></svg><span>浏览器</span></a>
+    {{end}}
+    <a href="/mgmt/backup"{{if or (eq .View "backup") (eq .View "restore")}} aria-current="page"{{end}}><svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.25 4.25h11.5v2.25H2.25z"/><path d="M3.25 6.5v6.25a1 1 0 0 0 1 1h7.5a1 1 0 0 0 1-1V6.5"/><path d="M6.5 9.25h3"/></svg><span>备份</span></a>
+    <a href="/mgmt/account"{{if eq .View "account"}} aria-current="page"{{end}}><svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="5.25" r="2.75"/><path d="M2.75 13.75a5.25 5.25 0 0 1 10.5 0"/></svg><span>账户</span></a>
   </nav>
-  <a class="rail-exit" href="/_auth/dsh">打开 DSH <span class="arrow" aria-hidden="true">↗</span></a>
+  <div class="rail-footer">
+    {{template "theme-switcher"}}
+    <a class="rail-exit" href="/_auth/dsh">
+      <span>打开 DSH</span>
+      <span class="arrow" aria-hidden="true">↗</span>
+    </a>
+  </div>
 </header>
 {{end}}
 
@@ -130,10 +170,18 @@
 {{define "overview"}}
 {{if and (not .Runtime.Active) (not .Runtime.ReadError)}}
 <section class="panel setup-card" aria-labelledby="setup-title">
-  <div class="panel-heading"><h2 id="setup-title">首次运行：选择 DSH 版本</h2></div>
-  <p class="panel-body">这个数据卷还没有选择 DSH 版本。Runtime 正在等待选择，安装并启用后会自动启动。</p>
+  <div class="panel-heading">
+    <div class="heading-label">
+      <h2 id="setup-title">首次运行：选择 DSH 版本</h2>
+      <details class="hint">
+        <summary aria-label="首次运行说明"><span aria-hidden="true">i</span></summary>
+        <p class="hint-bubble">当前数据卷尚未选择 DSH 版本，安装并启用后 Runtime 会自动启动。</p>
+      </details>
+    </div>
+    <span class="status warning">待初始化</span>
+  </div>
   {{if .Versions.Values}}
-  <form class="setup-form" action="/mgmt/runtime" method="post" aria-labelledby="setup-title">
+  <form class="setup-form panel-body" action="/mgmt/runtime" method="post" aria-labelledby="setup-title">
     {{template "csrf" .CSRF}}
     <div class="field">
       <label for="setup-version">DSH 版本</label>
@@ -144,18 +192,21 @@
     <button class="button primary" type="submit" name="action" value="provision">安装并启用</button>
   </form>
   {{else}}
-  <p class="panel-message feedback error" role="alert">
-    {{if .Versions.Error}}无法获取已发布版本：{{.Versions.Error}}{{else}}暂无已发布版本信息。{{end}}
-  </p>
-  <a class="button" href="/mgmt">重新获取版本列表</a>
+  <div class="panel-body empty">
+    <p>{{if .Versions.Error}}无法获取已发布版本：{{.Versions.Error}}{{else}}暂无已发布版本信息。{{end}}</p>
+    <a class="button" href="/mgmt">重新获取版本列表</a>
+  </div>
   {{end}}
 </section>
 {{end}}
 <div class="dashboard">
   <section class="panel runtime-card">
     <div class="runtime-content">
-      <div>
-        <h2 id="runtime-title">当前 DSH 版本</h2>
+      <div class="runtime-meta">
+        <div class="heading-label">
+          <h2 id="runtime-title">当前 DSH 版本</h2>
+          <span data-active-badge class="status {{if .Runtime.Active}}success{{else if .Runtime.ReadError}}warning{{else}}muted{{end}}">{{if .Runtime.Active}}运行中{{else if .Runtime.ReadError}}不可用{{else}}未选择{{end}}</span>
+        </div>
         <p class="active-version" data-active-version>{{if .Runtime.Active}}{{.Runtime.Active}}{{else if .Runtime.ReadError}}状态不可用{{else}}未选择{{end}}</p>
       </div>
       <div class="runtime-actions">
@@ -169,14 +220,14 @@
     <div class="upgrade-summary" data-upgrade{{if not .Upgrade}} hidden{{end}} data-result="{{with .Upgrade}}{{.Result}}{{end}}">
       <div class="upgrade-line">
         <p id="upgrade-message" data-upgrade-message role="status">{{with .Upgrade}}{{upgradeMessage .}}{{end}}</p>
-        <code data-upgrade-version>{{with .Upgrade}}{{.From}} → {{.To}}{{end}}</code>
+        <code class="version-diff" data-upgrade-version>{{with .Upgrade}}{{.From}} → {{.To}}{{end}}</code>
         <details class="hint" data-upgrade-details{{if not (and .Upgrade .Upgrade.Blockers)}} hidden{{end}}>
           <summary aria-label="查看失败详情"><span aria-hidden="true">i</span></summary>
           <pre class="hint-bubble" data-upgrade-blockers>{{with .Upgrade}}{{range .Blockers}}{{.}}{{"\n"}}{{end}}{{end}}</pre>
         </details>
       </div>
       <progress max="8"{{if not (and .Upgrade (eq .Upgrade.Phase "restore"))}} value="{{with .Upgrade}}{{upgradeProgress .}}{{else}}0{{end}}"{{end}} aria-labelledby="upgrade-message" data-upgrade-progress{{if not (and .Upgrade (eq .Upgrade.Result "running"))}} hidden{{end}}></progress>
-      <p class="subtle" data-upgrade-backup{{if not (and .Upgrade .Upgrade.Backup)}} hidden{{end}}>{{with .Upgrade}}{{if .Backup}}备份 ID <code>{{.Backup}}</code>{{end}}{{end}}</p>
+      <p class="subtle upgrade-backup" data-upgrade-backup{{if not (and .Upgrade .Upgrade.Backup)}} hidden{{end}}>{{with .Upgrade}}{{if .Backup}}备份 ID <code>{{.Backup}}</code>{{end}}{{end}}</p>
     </div>
   </section>
 
@@ -206,7 +257,7 @@
       <div><dt>活动 DSH 会话</dt><dd class="metric">{{if .ProviderOK}}{{len .Control.Peers}}{{else}}—{{end}}</dd></div>
     </dl>
     {{if .BrowserEnabled}}
-    <div class="panel-body browser-links">
+    <div class="panel-footer browser-links">
       <a class="button" href="/_auth/browser" target="_blank" rel="noopener">打开浏览器 <span class="arrow" aria-hidden="true">↗</span></a>
       <a class="text-action" href="/mgmt/browser">浏览器控制</a>
     </div>
@@ -228,7 +279,9 @@
 
   {{if and .Recent .ManagedUpgrade}}
   <dialog class="upgrade-dialog" aria-labelledby="upgrade-dialog-title" data-upgrade-dialog>
-    <h2 id="upgrade-dialog-title">升级 DSH</h2>
+    <div class="dialog-header">
+      <h2 id="upgrade-dialog-title">升级 DSH</h2>
+    </div>
     {{template "upgrade-form" .}}
   </dialog>
   {{end}}
@@ -303,8 +356,8 @@
         <tr>
           <td><code>{{.ID}}</code></td>
           <td>{{if .Version}}<code>{{.Version}}</code>{{else}}—{{end}}</td>
-          <td class="nowrap">{{fileSize .Bytes}}</td>
-          <td class="nowrap">{{if .Modified}}<time datetime="{{.Modified}}">{{archiveTime .Modified}}</time>{{else}}—{{end}}</td>
+          <td class="nowrap tabular">{{fileSize .Bytes}}</td>
+          <td class="nowrap"><time datetime="{{.Modified}}">{{archiveTime .Modified}}</time></td>
           <td>{{if .HasManifest}}<a class="text-action" href="/mgmt/backup/restore?id={{.ID}}" aria-label="恢复 {{.ID}}">恢复</a>{{else}}<span class="status warning">清单缺失</span>{{end}}</td>
         </tr>
         {{end}}
@@ -365,11 +418,11 @@
       {{if eq .Control.Reason "RESET_NEEDS_NEW_BROWSER"}}<p class="feedback error">重启 Browser 容器后恢复控制。</p>{{end}}
       <dl class="control-metrics">
         {{if and .Control.Owner (eq .Control.State "AGENT")}}<div><dt>占用会话</dt><dd class="session-owner" data-browser-owner>{{if .Control.Owner.Title}}{{.Control.Owner.Title}}{{else}}未命名会话{{end}}</dd></div>{{end}}
-        <div><dt>活动 DSH 会话</dt><dd>{{len .Control.Peers}}</dd></div>
-        {{if .Control.InFlight}}<div><dt>当前操作</dt><dd>执行中</dd></div>{{end}}
+        <div><dt>活动 DSH 会话</dt><dd class="metric">{{len .Control.Peers}}</dd></div>
+        {{if .Control.InFlight}}<div><dt>当前操作</dt><dd><span class="status info">执行中</span></dd></div>{{end}}
       </dl>
       {{if or (eq .Control.State "DISCONNECTED") (eq .Control.State "AGENT")}}
-      <form action="/_auth/control" method="post">
+      <form class="control-action-form" action="/_auth/control" method="post">
         {{template "csrf" .CSRF}}
         {{if eq .Control.State "DISCONNECTED"}}
         <button class="button primary" type="submit" name="action" value="recover">连接浏览器</button>
@@ -378,7 +431,7 @@
         {{end}}
       </form>
       {{else if and (eq .Control.State "HUMAN") .Control.AgentEnabled}}
-      <form action="/_auth/control" method="post">
+      <form class="control-action-form" action="/_auth/control" method="post">
         {{template "csrf" .CSRF}}
         {{if .Control.HumanHold}}
         <button class="button primary" type="submit" name="action" value="release">交还给 Agent</button>
@@ -386,7 +439,7 @@
         <button class="button" type="submit" name="action" value="takeover">锁定人工控制</button>
         {{end}}
       </form>
-      {{else if ne .Control.State "HUMAN"}}<a class="button" href="/mgmt/browser">刷新状态</a>
+      {{else if ne .Control.State "HUMAN"}}<div class="control-action-form"><a class="button" href="/mgmt/browser">刷新状态</a></div>
       {{end}}
     </div>
   </section>
@@ -482,7 +535,10 @@
       <button class="button" id="change-password" type="submit">修改密码</button>
     </form>
     {{else}}
-    <div class="panel-body"><a class="button primary" href="/_auth/stepup?next=%2Fmgmt%2Faccount">重新验证身份</a></div>
+    <div class="panel-body empty">
+      <p>修改凭据前需先验证身份。</p>
+      <a class="button primary" href="/_auth/stepup?next=%2Fmgmt%2Faccount">重新验证身份</a>
+    </div>
     {{end}}
   </section>
 
@@ -504,7 +560,7 @@
         </li>
         {{end}}
       </ul>
-      <form class="panel-body" action="/_auth/sessions/revoke-all" method="post">
+      <form class="panel-footer" action="/_auth/sessions/revoke-all" method="post">
         {{template "csrf" .CSRF}}<button class="button danger" type="submit">退出所有会话</button>
       </form>
       {{else}}
@@ -557,8 +613,10 @@
 
 {{define "restore-status"}}
 <section class="panel restore-progress" aria-labelledby="restore-operation" data-restore{{if not .Restore}} hidden{{end}} data-result="{{with .Restore}}{{.Result}}{{end}}">
-  <h2 id="restore-operation">恢复进度</h2>
-  <p id="restore-message" data-restore-message role="status">{{with .Restore}}{{restoreMessage .}}{{end}}</p>
+  <div class="restore-header">
+    <h2 id="restore-operation">恢复进度</h2>
+    <p id="restore-message" data-restore-message role="status">{{with .Restore}}{{restoreMessage .}}{{end}}</p>
+  </div>
   <progress aria-labelledby="restore-message" data-restore-progress{{if not (and .Restore (eq .Restore.Result "running"))}} hidden{{end}}></progress>
   <dl class="restore-details">
     <div><dt>目标备份</dt><dd><code data-restore-id>{{with .Restore}}{{.ID}}{{end}}</code></dd></div>
@@ -595,7 +653,7 @@
       </details>
     </div>
   </form>
-  {{else}}<a class="button" href="/mgmt/backup">返回备份</a>{{end}}
+  {{else}}<div class="empty"><p>找不到该备份归档。</p><a class="button" href="/mgmt/backup">返回备份</a></div>{{end}}
 </section>
 {{end}}
 

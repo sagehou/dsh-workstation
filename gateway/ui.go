@@ -19,6 +19,9 @@ var passkeyJS []byte
 //go:embed ui.js
 var uiJS []byte
 
+//go:embed theme.js
+var themeJS []byte
+
 //go:embed style.css
 var styleCSS []byte
 

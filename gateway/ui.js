@@ -1,3 +1,61 @@
+// Theme switcher (system / light / dark)
+const THEME_KEY = 'dsh-workstation-theme'
+const themeSwitchers = document.querySelectorAll('[data-theme-switch]')
+if (themeSwitchers.length > 0) {
+  const currentTheme = () => {
+    const attr = document.documentElement.dataset.theme
+    return attr === 'light' || attr === 'dark' ? attr : 'system'
+  }
+  const syncThemeUI = value => {
+    for (const group of themeSwitchers) {
+      group.hidden = false
+      for (const btn of group.querySelectorAll('[data-theme-value]')) {
+        btn.setAttribute('aria-pressed', String(btn.dataset.themeValue === value))
+      }
+    }
+  }
+  const applyTheme = value => {
+    if (value === 'light' || value === 'dark') {
+      document.documentElement.dataset.theme = value
+      try { localStorage.setItem(THEME_KEY, value) } catch {}
+    } else {
+      delete document.documentElement.dataset.theme
+      try { localStorage.removeItem(THEME_KEY) } catch {}
+    }
+    syncThemeUI(currentTheme())
+  }
+  syncThemeUI(currentTheme())
+  for (const group of themeSwitchers) {
+    group.addEventListener('click', event => {
+      const btn = event.target.closest('[data-theme-value]')
+      if (!btn) return
+      applyTheme(btn.dataset.themeValue)
+    })
+  }
+  window.addEventListener('storage', event => {
+    if (event.key !== THEME_KEY) return
+    if (event.newValue === 'light' || event.newValue === 'dark') {
+      document.documentElement.dataset.theme = event.newValue
+    } else {
+      delete document.documentElement.dataset.theme
+    }
+    syncThemeUI(currentTheme())
+  })
+}
+
+// Dismiss open hint bubbles on outside click or Escape
+document.addEventListener('click', event => {
+  for (const hint of document.querySelectorAll('details.hint[open]')) {
+    if (!hint.contains(event.target)) hint.open = false
+  }
+})
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape') return
+  for (const hint of document.querySelectorAll('details.hint[open]')) {
+    hint.open = false
+  }
+})
+
 for (const button of document.querySelectorAll('[data-reveal]')) {
   const input = document.getElementById(button.getAttribute('aria-controls'))
   button.hidden = false
@@ -17,6 +75,7 @@ if (upgrade) {
   const details = upgrade.querySelector('[data-upgrade-details]')
   const progress = upgrade.querySelector('[data-upgrade-progress]')
   const active = document.querySelector('[data-active-version]')
+  const activeBadge = document.querySelector('[data-active-badge]')
   const versions = document.querySelector('[data-installed-versions]')
   const list = versions.querySelector('ul')
   const empty = versions.querySelector('.empty')
@@ -42,6 +101,10 @@ if (upgrade) {
     const key = JSON.stringify(runtime)
     if (key === inventoryKey) return
     active.textContent = runtime.active || (runtime.readError ? '状态不可用' : '未选择')
+    if (activeBadge) {
+      activeBadge.className = runtime.active ? 'status success' : runtime.readError ? 'status warning' : 'status muted'
+      activeBadge.textContent = runtime.active ? '运行中' : runtime.readError ? '不可用' : '未选择'
+    }
     const focused = list.contains(document.activeElement) ? document.activeElement.getAttribute('href') : null
     let restoreFocus
     const rows = runtime.installed.map(installed => {
@@ -99,7 +162,13 @@ if (upgrade) {
       if (message.textContent !== next) message.textContent = next
       version.textContent = `${status.from} → ${status.to}`
       backup.hidden = !status.backup
-      backup.textContent = status.backup ? `备份 ID ${status.backup}` : ''
+      if (status.backup) {
+        const code = document.createElement('code')
+        code.textContent = status.backup
+        backup.replaceChildren('备份 ID ', code)
+      } else {
+        backup.textContent = ''
+      }
       const reasons = status.blockers ?? []
       details.hidden = reasons.length === 0
       blockers.textContent = reasons.join('\n')

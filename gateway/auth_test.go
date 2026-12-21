@@ -185,3 +185,23 @@ func TestForwardAuthAndRevocation(t *testing.T) {
 		t.Fatal("revocation did not discard pending login")
 	}
 }
+
+func TestThemeAssetAndSwitcherMarkup(t *testing.T) {
+	g, _, _ := newTestGateway(t)
+	asset := request(g, req(g, "GET", "/_auth/theme.js", nil))
+	response(t, asset, http.StatusOK)
+	if got := asset.Header().Get("Content-Type"); !strings.HasPrefix(got, "text/javascript") {
+		t.Fatalf("theme.js Content-Type = %q", got)
+	}
+	if !strings.Contains(asset.Body.String(), "dsh-workstation-theme") {
+		t.Fatal("theme.js missing storage key")
+	}
+	login := request(g, req(g, "GET", "/_auth/login", nil))
+	response(t, login, http.StatusOK)
+	body := login.Body.String()
+	for _, want := range []string{`src="/_auth/theme.js"`, `href="/_auth/style.css"`, `src="/_auth/ui.js"`, `data-theme-switch`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("login page missing %q", want)
+		}
+	}
+}
