@@ -79,7 +79,7 @@ window.__ModuleLoader__.load({
             }
           }
 
-          return h('div', { className: 'workstation-pane', 'data-agent': agent, 'data-workstation-pane': '' },
+          return h('div', { className: 'workstation-pane', 'data-agent': agent, 'data-state': current.state || '', 'data-workstation-pane': '' },
             h('div', { className: 'workstation-pane-toolbar' },
               h('div', { className: 'workstation-pane-owner', role: 'status' },
                 h('span', { className: 'workstation-pane-dot', 'aria-hidden': true }),
